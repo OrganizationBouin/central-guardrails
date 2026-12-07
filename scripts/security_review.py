@@ -5,19 +5,20 @@ import urllib.request
 import urllib.error
 from pathlib import Path
 
-{
-  "schema_version": 1,
-  "policy_version": "1.0.0",
-  "approved_commit": "29b80feae48066f3150a56c5a5acf066618b8bf8",
-  "skills": [
-    {
-      "name": "security-review",
-      "path": "skills/security-review/SKILL.md",
-      "enabled": true,
-      "mandatory": true
-    }
-  ]
-}
+if len(sys.argv) != 3:
+    sys.exit("Usage: security_review.py <diff-file> <policy-root>")
+
+policy_root = Path(sys.argv[2]).resolve()
+
+skill_path = policy_root / "skills/security-review/SKILL.md"
+
+if not skill_path.is_file():
+    sys.exit("Review blocked: mandatory security skill missing.")
+
+skill = skill_path.read_text(encoding="utf-8")
+
+if not skill.strip():
+    sys.exit("Review blocked: security skill is empty.")
 
 diff = Path(sys.argv[1]).read_text(encoding="utf-8")
 
@@ -61,6 +62,7 @@ try:
     )
 
     review = json.loads(text)
+
     print("Review status:", review.get("status"))
     print("Number of findings:", len(review.get("findings", [])))
     print("Review explanation:", review.get("explanation"))
