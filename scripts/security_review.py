@@ -53,6 +53,9 @@ try:
     )
 
     review = json.loads(text)
+    print("Review status:", review.get("status"))
+    print("Number of findings:", len(review.get("findings", [])))
+    print("Review explanation:", review.get("explanation"))
 
     if review.get("status") == "PASS" and review.get("findings") == []:
         print("Security review: PASS")
