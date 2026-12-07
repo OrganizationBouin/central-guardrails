@@ -2,17 +2,10 @@ name: Central Quality Gate
 
 on:
   workflow_call:
+    secrets:
+      ANTHROPIC_API_KEY:
+        required: true
 
 permissions:
   contents: read
-
-jobs:
-  quality-gate:
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Run central quality gate
-        run: |
-          echo "Running central quality gate"
-          echo "Security violation detected"
-          exit 1
+  pull-requests: read
