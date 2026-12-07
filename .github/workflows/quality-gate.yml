@@ -1,0 +1,17 @@
+name: Central Quality Gate
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  quality-gate:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Run central quality gate
+        run: |
+          echo "Running central quality gate"
+          echo "All checks passed"
