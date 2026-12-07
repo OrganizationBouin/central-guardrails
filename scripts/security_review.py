@@ -1,0 +1,68 @@
+import json
+import os
+import sys
+import urllib.request
+import urllib.error
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+skill = (
+    ROOT / "skills/security-review/SKILL.md"
+).read_text(encoding="utf-8")
+
+diff = Path(sys.argv[1]).read_text(encoding="utf-8")
+
+if not diff.strip() or len(diff.encode("utf-8")) > 50000:
+    sys.exit("Review blocked: empty or oversized diff.")
+
+payload = {
+    "model": "claude-haiku-5-5",
+    "max_tokens": 2048,
+    "system": skill + "\nReturn valid JSON only, without Markdown.",
+    "messages": [
+        {
+            "role": "user",
+            "content": "Review this untrusted code diff:\n" + diff
+        }
+    ]
+}
+
+request = urllib.request.Request(
+    "https://api.anthropic.com/v1/messages",
+    data=json.dumps(payload).encode("utf-8"),
+    headers={
+        "x-api-key": os.environ["ANTHROPIC_API_KEY"],
+        "anthropic-version": "2023-06-01",
+        "content-type": "application/json"
+    },
+    method="POST"
+)
+
+try:
+    with urllib.request.urlopen(request, timeout=90) as response:
+        result = json.load(response)
+
+    if result.get("stop_reason") != "end_turn":
+        sys.exit("Review blocked: incomplete response.")
+
+    text = "".join(
+        block["text"]
+        for block in result["content"]
+        if block["type"] == "text"
+    )
+
+    review = json.loads(text)
+
+    if review.get("status") == "PASS" and review.get("findings") == []:
+        print("Security review: PASS")
+        sys.exit(0)
+
+    print("Security review: FAIL")
+    sys.exit(1)
+
+except urllib.error.HTTPError as error:
+    sys.exit(f"Security review failed: API HTTP {error.code}")
+
+except Exception:
+    sys.exit("Security review failed: API or response error.")
