@@ -16,13 +16,16 @@ jobs:
     timeout-minutes: 5
 
     steps:
-      - name: Fetch central guardrails
+            - name: Fetch central guardrails
         env:
-          ORGANIZATION: ${{ github.repository_owner }}
+          GUARDRAILS_SHA: 29b80feae48066f3150a56c5a5acf066618b8bf8
         run: |
-          git clone --depth 1 --branch main \
-            "https://github.com/$ORGANIZATION/central-guardrails.git" \
-            central-guardrails
+          git init central-guardrails
+          cd central-guardrails
+          git remote add origin https://github.com/OrganizationBouin/central-guardrails.git
+          git fetch --depth 1 origin "$GUARDRAILS_SHA"
+          git checkout --detach "$GUARDRAILS_SHA"
+          test "$(git rev-parse HEAD)" = "$GUARDRAILS_SHA"
 
       - name: Fetch pull request diff
         env:
