@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "policy_version": "1.0.0",
+  "approved_commit": "29b80feae48066f3150a56c5a5acf066618b8bf8",
+  "skills": [
+    {
+      "name": "security-review",
+      "path": "skills/security-review/SKILL.md",
+      "enabled": true,
+      "mandatory": true
+    }
+  ]
+}
