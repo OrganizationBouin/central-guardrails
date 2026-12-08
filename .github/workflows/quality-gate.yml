@@ -18,7 +18,7 @@ jobs:
     steps:
       - name: Fetch approved control engine
         env:
-          ENGINE_SHA: 9ad2711d2ad50004faeaefeff9cd9ef2e04db31a
+          ENGINE_SHA: d21028807871e37386649a4b5591b4695cb7e9ce
         run: |
           git init central-guardrails
           cd central-guardrails
@@ -90,9 +90,79 @@ jobs:
           gh pr diff "$PR_NUMBER" \
             --repo "$GITHUB_REPOSITORY" > changes.diff
 
+      - name: Prepare security review context
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          gh api \
+            "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" \
+            > pr-metadata.json
+
+          python3 - <<'PY'
+          import json
+          import re
+          import subprocess
+          from pathlib import Path
+
+          metadata = json.loads(
+              Path("pr-metadata.json").read_text()
+          )
+
+          head_sha = metadata["head"]["sha"]
+          head_repo = metadata["head"]["repo"]["full_name"]
+
+          caller = subprocess.check_output([
+              "gh", "api",
+              f"repos/{head_repo}/contents/.github/workflows/ci.yml?ref={head_sha}",
+              "-H", "Accept: application/vnd.github.raw+json"
+          ], text=True)
+
+          matches = re.findall(
+              r"OrganizationBouin/central-guardrails/"
+              r"\.github/workflows/quality-gate\.yml@([a-f0-9]{40})",
+              caller
+          )
+
+          if len(matches) != 1:
+              raise SystemExit("Invalid central workflow reference.")
+
+          workflow_sha = matches[0]
+
+          subprocess.run([
+              "git", "-C", "central-guardrails",
+              "fetch", "--depth", "1", "origin", workflow_sha
+          ], check=True)
+
+          workflow = subprocess.check_output([
+              "git", "-C", "central-guardrails", "show",
+              f"{workflow_sha}:.github/workflows/quality-gate.yml"
+          ], text=True)
+
+          context = {
+              "workflow_commit": workflow_sha,
+              "application_workflow": caller,
+              "central_workflow": workflow,
+              "control_engine": Path(
+                  "central-guardrails/scripts/security_review.py"
+              ).read_text(),
+              "policy_manifest": json.loads(
+                  Path("manifest.json").read_text()
+              )
+          }
+
+          Path("review-context.json").write_text(
+              json.dumps(context, indent=2),
+              encoding="utf-8"
+          )
+
+          print("Security review context prepared.")
+          print(f"Central workflow commit: {workflow_sha}")
+          PY
+
       - name: AI security review
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
           python3 central-guardrails/scripts/security_review.py \
-            changes.diff approved-policies
+            changes.diff approved-policies review-context.json
