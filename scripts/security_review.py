@@ -75,6 +75,9 @@ try:
     with urllib.request.urlopen(request, timeout=90) as response:
         result = json.load(response)
 
+    print("Stop reason:", result.get("stop_reason"))
+    print("Token usage:", result.get("usage"))
+
     if result.get("stop_reason") != "end_turn":
         sys.exit("Review blocked: incomplete response.")
 
@@ -83,6 +86,7 @@ try:
         for block in result["content"]
         if block["type"] == "text"
     )
+
 
     review = json.loads(text)
 
