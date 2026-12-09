@@ -447,10 +447,25 @@ Central security rule catalog:
         ) as response:
             result = json.load(response)
 
-        if result.get("stop_reason") != "end_turn":
+        stop_reason = result.get("stop_reason")
+
+        allowed_stop_reasons = (
+            "end_turn",
+            "max_tokens",
+            "stop_sequence",
+            "tool_use",
+            "pause_turn",
+            "refusal"
+        )
+
+        if stop_reason not in allowed_stop_reasons:
+            stop_reason = "UNKNOWN"
+
+        print("Stop reason:", stop_reason, flush=True)
+
+        if stop_reason != "end_turn":
             sys.exit("Review blocked: incomplete response.")
 
-        print("Stop reason: end_turn")
 
         usage = result.get("usage", {})
 
