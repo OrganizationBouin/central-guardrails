@@ -3,21 +3,48 @@ name: Central Quality Gate
 on:
   workflow_call:
 
-permissions:
-  contents: read
-  pull-requests: read
-  id-token: write
+permissions: {}
 
 jobs:
   quality-gate:
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
+    permissions:
+      contents: read
+      pull-requests: read
+      id-token: write
+
     steps:
+      - name: Validate pull request context
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GUARDRAILS_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+
+          if [[ "$EVENT_NAME" != "pull_request" ]]; then
+            echo "Review blocked: unsupported event."
+            exit 1
+          fi
+
+          for SHA in "$BASE_SHA" "$HEAD_SHA" "$GUARDRAILS_SHA"; do
+            if [[ ! "$SHA" =~ ^[a-f0-9]{40}$ ]]; then
+              echo "Review blocked: invalid commit identifier."
+              exit 1
+            fi
+          done
+
+          echo "Pull request context validated."
+
       - name: Fetch central guardrails
         env:
           GUARDRAILS_SHA: ${{ job.workflow_sha }}
         run: |
+          set -euo pipefail
+
           git init central-guardrails
           cd central-guardrails
 
@@ -31,19 +58,13 @@ jobs:
 
           echo "Guardrails commit: $GUARDRAILS_SHA"
 
-      - name: Fetch pull request diff
+      - name: Fetch immutable pull request diff
         env:
           GH_TOKEN: ${{ github.token }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-
-          if [[ ! "$BASE_SHA" =~ ^[a-f0-9]{40}$ ]] ||
-             [[ ! "$HEAD_SHA" =~ ^[a-f0-9]{40}$ ]]; then
-            echo "Review blocked: invalid commit identifiers."
-            exit 1
-          fi
 
           gh api \
             "repos/$GITHUB_REPOSITORY/compare/$BASE_SHA...$HEAD_SHA" \
@@ -52,19 +73,48 @@ jobs:
 
           test -s changes.diff
 
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+
+          diff = Path("changes.diff").read_bytes()
+
+          if not diff.strip() or len(diff) > 50000:
+              raise SystemExit(
+                  "Review blocked: empty or oversized diff."
+              )
+
+          metadata = {
+              "base_sha": os.environ["BASE_SHA"],
+              "head_sha": os.environ["HEAD_SHA"],
+              "diff_sha256": hashlib.sha256(diff).hexdigest(),
+              "diff_source": "commit_comparison"
+          }
+
+          Path("diff-metadata.json").write_text(
+              json.dumps(metadata, indent=2),
+              encoding="utf-8"
+          )
+          PY
+
           echo "Review base commit: $BASE_SHA"
           echo "Review head commit: $HEAD_SHA"
-          echo "Immutable PR diff retrieved."
-
+          echo "Commit-specific PR diff retrieved."
 
       - name: Prepare review context
         env:
           GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           GUARDRAILS_SHA: ${{ job.workflow_sha }}
         run: |
+          set -euo pipefail
+
           python3 - <<'PY'
+          import hashlib
           import json
           import os
           import subprocess
@@ -72,37 +122,148 @@ jobs:
 
           root = Path("central-guardrails")
 
+          base_sha = os.environ["BASE_SHA"]
           head_sha = os.environ["HEAD_SHA"]
           head_repo = os.environ["HEAD_REPO"]
+          guardrails_sha = os.environ["GUARDRAILS_SHA"]
 
-          caller = subprocess.check_output([
-              "gh", "api",
-              f"repos/{head_repo}/contents/.github/workflows/ci.yml?ref={head_sha}",
-              "-H", "Accept: application/vnd.github.raw+json"
-          ], text=True)
+          def read_central_file(path):
+              return (root / path).read_text(
+                  encoding="utf-8"
+              )
+
+          def read_central_json(path):
+              data = json.loads(
+                  read_central_file(path)
+              )
+
+              if not isinstance(data, dict):
+                  raise SystemExit(
+                      "Review blocked: invalid central policy."
+                  )
+
+              return data
+
+          actual_guardrails_sha = subprocess.check_output(
+              ["git", "-C", str(root), "rev-parse", "HEAD"],
+              text=True
+          ).strip()
+
+          if actual_guardrails_sha != guardrails_sha:
+              raise SystemExit(
+                  "Review blocked: guardrails revision mismatch."
+              )
+
+          metadata = json.loads(
+              Path("diff-metadata.json").read_text(
+                  encoding="utf-8"
+              )
+          )
+
+          if (
+              metadata["base_sha"] != base_sha
+              or metadata["head_sha"] != head_sha
+          ):
+              raise SystemExit(
+                  "Review blocked: PR revision mismatch."
+              )
+
+          actual_diff_hash = hashlib.sha256(
+              Path("changes.diff").read_bytes()
+          ).hexdigest()
+
+          if actual_diff_hash != metadata["diff_sha256"]:
+              raise SystemExit(
+                  "Review blocked: diff integrity mismatch."
+              )
+
+          try:
+              caller = subprocess.check_output([
+                  "gh", "api",
+                  f"repos/{head_repo}/contents/"
+                  f".github/workflows/ci.yml?ref={head_sha}",
+                  "-H", "Accept: application/vnd.github.raw+json"
+              ], text=True, stderr=subprocess.DEVNULL)
+
+          except subprocess.CalledProcessError:
+              raise SystemExit(
+                  "Review blocked: unable to retrieve caller workflow."
+              )
+
+          if not caller.strip():
+              raise SystemExit(
+                  "Review blocked: empty caller workflow."
+              )
 
           context = {
-              "guardrails_commit": os.environ["GUARDRAILS_SHA"],
+              "guardrails_commit": guardrails_sha,
+
+              "pull_request_revision": {
+                  "base_sha": base_sha,
+                  "head_sha": head_sha,
+                  "head_repository": head_repo,
+                  "diff_source": metadata["diff_source"],
+                  "diff_sha256": actual_diff_hash
+              },
+
+              "evidence_provenance": {
+                  "application_workflow": {
+                      "source": "pull_request_head",
+                      "trust": "untrusted",
+                      "commit": head_sha
+                  },
+                  "pull_request_diff": {
+                      "source": "commit_comparison",
+                      "trust": "untrusted"
+                  },
+                  "central_components": {
+                      "source": "central_guardrails_repository",
+                      "commit": guardrails_sha,
+                      "revision_verified": True
+                  },
+                  "control_context": {
+                      "source": "central_guardrails_repository",
+                      "evidence_type": "administrator-declared",
+                      "independently_verified": False
+                  }
+              },
+
               "application_workflow": caller,
-              "central_workflow": (
-                  root / ".github/workflows/quality-gate.yml"
-              ).read_text(),
-              "control_engine": (
-                  root / "scripts/security_review.py"
-              ).read_text(),
-              "policy_manifest": json.loads(
-                  (root / "policies/manifest.json").read_text()
+
+              "central_workflow": read_central_file(
+                  ".github/workflows/quality-gate.yml"
               ),
-              "control_context": json.loads(
-                  (root / "policies/control-context.json").read_text()
+
+              "control_engine": read_central_file(
+                  "scripts/security_review.py"
+              ),
+
+              "policy_manifest": read_central_json(
+                  "policies/manifest.json"
+              ),
+
+              "control_context": read_central_json(
+                  "policies/control-context.json"
               )
           }
 
+          serialized_context = json.dumps(
+              context, indent=2
+          )
+
+          if len(serialized_context.encode("utf-8")) > 100000:
+              raise SystemExit(
+                  "Review blocked: oversized review context."
+              )
+
           Path("review-context.json").write_text(
-              json.dumps(context, indent=2),
+              serialized_context,
               encoding="utf-8"
           )
 
+          print("Guardrails revision verified.")
+          print("PR revision metadata verified.")
+          print("Diff integrity verified.")
           print("Review context prepared.")
           PY
 
@@ -113,5 +274,7 @@ jobs:
           ANTHROPIC_SERVICE_ACCOUNT_ID: svac_01KVgVTw62Fn1tqBGL9mJxqJ
           ANTHROPIC_WORKSPACE_ID: wrkspc_01KAZMcQpNcwaM3xTX8dxiTK
         run: |
+          set -euo pipefail
+
           python3 central-guardrails/scripts/security_review.py \
             changes.diff central-guardrails review-context.json
