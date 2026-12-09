@@ -4,7 +4,91 @@ import sys
 import re
 import urllib.request
 import urllib.error
+import urllib.parse
 from pathlib import Path
+
+
+def get_anthropic_access_token():
+    print("Requesting GitHub OIDC token...", flush=True)
+
+    try:
+        oidc_url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
+        oidc_request_token = os.environ[
+            "ACTIONS_ID_TOKEN_REQUEST_TOKEN"
+        ]
+
+        separator = "&" if "?" in oidc_url else "?"
+
+        oidc_url += separator + urllib.parse.urlencode({
+            "audience": "https://api.anthropic.com"
+        })
+
+        oidc_request = urllib.request.Request(
+            oidc_url,
+            headers={
+                "Authorization": f"Bearer {oidc_request_token}"
+            }
+        )
+
+        with urllib.request.urlopen(
+            oidc_request, timeout=30
+        ) as response:
+            jwt = json.load(response)["value"]
+
+        print(f"::add-mask::{jwt}", flush=True)
+
+        print("Exchanging OIDC token...", flush=True)
+
+        exchange_payload = {
+            "grant_type":
+                "urn:ietf:params:oauth:grant-type:jwt-bearer",
+            "assertion": jwt,
+            "federation_rule_id": os.environ[
+                "ANTHROPIC_FEDERATION_RULE_ID"
+            ],
+            "organization_id": os.environ[
+                "ANTHROPIC_ORGANIZATION_ID"
+            ],
+            "service_account_id": os.environ[
+                "ANTHROPIC_SERVICE_ACCOUNT_ID"
+            ],
+            "workspace_id": os.environ[
+                "ANTHROPIC_WORKSPACE_ID"
+            ]
+        }
+
+        exchange_request = urllib.request.Request(
+            "https://api.anthropic.com/v1/oauth/token",
+            data=json.dumps(exchange_payload).encode("utf-8"),
+            headers={
+                "content-type": "application/json"
+            },
+            method="POST"
+        )
+
+        with urllib.request.urlopen(
+            exchange_request, timeout=30
+        ) as response:
+            token_response = json.load(response)
+
+        access_token = token_response["access_token"]
+
+        if not isinstance(access_token, str) or not access_token:
+            sys.exit("Authentication failed: invalid access token.")
+
+        print(f"::add-mask::{access_token}", flush=True)
+        print("Anthropic WIF authentication: SUCCESS", flush=True)
+
+        return access_token
+
+    except urllib.error.HTTPError as error:
+        sys.exit(
+            f"WIF authentication failed: HTTP {error.code}"
+        )
+
+    except Exception:
+        sys.exit("WIF authentication failed.")
+
 
 if len(sys.argv) != 4:
     sys.exit(
@@ -99,6 +183,8 @@ review_input = json.dumps({
     "control_context": context
 })
 
+access_token = get_anthropic_access_token()
+
 
 def run_review(name, skill):
     print(f"Running skill: {name}", flush=True)
@@ -131,8 +217,8 @@ Review instructions:
         "https://api.anthropic.com/v1/messages",
         data=json.dumps(payload).encode("utf-8"),
         headers={
-            "x-api-key": os.environ["ANTHROPIC_API_KEY"],
-            "anthropic-version": "2023-06-01",
+            "authorization": f"Bearer {access_token}",
+            "anthropic-version": "2026-10-21",
             "content-type": "application/json"
         },
         method="POST"
@@ -172,8 +258,12 @@ Review instructions:
 
         print("Review status:", status)
         print("Number of findings:", len(findings))
-        print("Review explanation:", review.get("explanation"))
-        print("Findings:", json.dumps(findings, indent=2))
+
+        # Temporary diagnostic logging for synthetic PoC data.
+        print("Review explanation:", json.dumps(
+            review.get("explanation")
+        ))
+        print("Findings:", json.dumps(findings))
 
         passed = status == "PASS" and findings == []
 
