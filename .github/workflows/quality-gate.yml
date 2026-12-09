@@ -18,7 +18,7 @@ jobs:
     steps:
       - name: Fetch approved control engine
         env:
-          ENGINE_SHA: b47788802308875ef0e63f7fd105e1fbbfcb3997
+          ENGINE_SHA: bea7d0eb1e8498694e2b86809c5624a43652861e
         run: |
           git init central-guardrails
           cd central-guardrails
