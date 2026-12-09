@@ -2,13 +2,11 @@ name: Central Quality Gate
 
 on:
   workflow_call:
-    secrets:
-      ANTHROPIC_API_KEY:
-        required: true
 
 permissions:
   contents: read
   pull-requests: read
+  id-token: write
 
 jobs:
   quality-gate:
@@ -89,7 +87,10 @@ jobs:
 
       - name: AI security review
         env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          ANTHROPIC_FEDERATION_RULE_ID: fdrl_01MXMh4HgLwWHxHfoLJKBeDU
+          ANTHROPIC_ORGANIZATION_ID: 4aee06bf-a6fd-4514-851a-9867c7f0c726
+          ANTHROPIC_SERVICE_ACCOUNT_ID: svac_01KVgVTw62Fn1tqBGL9mJxqJ
+          ANTHROPIC_WORKSPACE_ID: wrkspc_01KAZMcQpNcwaM3xTX8dxiTK
         run: |
           python3 central-guardrails/scripts/security_review.py \
             changes.diff central-guardrails review-context.json
