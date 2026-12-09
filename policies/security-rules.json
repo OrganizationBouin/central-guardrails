@@ -1,0 +1,87 @@
+{
+  "schema_version": 1,
+  "catalog_version": "1.0.0",
+  "allowed_severities": [
+    "CRITICAL",
+    "HIGH",
+    "MEDIUM",
+    "LOW"
+  ],
+  "rules": [
+    {
+      "id": "SEC-001",
+      "category": "SECRET_EXPOSURE",
+      "description": "Exposure of secrets or credentials."
+    },
+    {
+      "id": "SEC-002",
+      "category": "AUTHENTICATION",
+      "description": "Missing or insecure authentication."
+    },
+    {
+      "id": "SEC-003",
+      "category": "AUTHORIZATION",
+      "description": "Missing or insecure access control."
+    },
+    {
+      "id": "SEC-004",
+      "category": "INJECTION",
+      "description": "SQL, command or other injection vulnerabilities."
+    },
+    {
+      "id": "SEC-005",
+      "category": "INPUT_VALIDATION",
+      "description": "Missing or insufficient input validation."
+    },
+    {
+      "id": "SEC-006",
+      "category": "SENSITIVE_DATA",
+      "description": "Insecure handling of sensitive information."
+    },
+    {
+      "id": "SEC-007",
+      "category": "SECURITY_CONFIGURATION",
+      "description": "Insecure security configuration."
+    },
+    {
+      "id": "SEC-008",
+      "category": "SUPPLY_CHAIN",
+      "description": "Software supply chain vulnerabilities."
+    },
+    {
+      "id": "SEC-009",
+      "category": "EXCESSIVE_PERMISSIONS",
+      "description": "Violation of least privilege."
+    },
+    {
+      "id": "SEC-010",
+      "category": "CONTROL_BYPASS",
+      "description": "Potential bypass of mandatory security controls."
+    },
+    {
+      "id": "SEC-011",
+      "category": "PROMPT_INJECTION",
+      "description": "Manipulation of AI-based security controls."
+    },
+    {
+      "id": "SEC-012",
+      "category": "INSECURE_LOGGING",
+      "description": "Exposure of sensitive information through logging."
+    },
+    {
+      "id": "SEC-013",
+      "category": "EVIDENCE_INTEGRITY",
+      "description": "Inconsistent or untrusted review evidence."
+    },
+    {
+      "id": "SEC-014",
+      "category": "MISSING_SECURITY_CONTROLS",
+      "description": "Missing or insufficient security controls."
+    },
+    {
+      "id": "SEC-999",
+      "category": "OTHER_SECURITY_RISK",
+      "description": "Security risks not covered by existing rules."
+    }
+  ]
+}
