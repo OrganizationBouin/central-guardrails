@@ -259,11 +259,21 @@ Review instructions:
         print("Review status:", status)
         print("Number of findings:", len(findings))
 
-        # Temporary diagnostic logging for synthetic PoC data.
-        print("Review explanation:", json.dumps(
-            review.get("explanation")
-        ))
-        print("Findings:", json.dumps(findings))
+        # Log only validated severity levels.
+        allowed_severities = {"LOW", "MEDIUM", "HIGH", "CRITICAL"}
+
+        for index, finding in enumerate(findings, start=1):
+            severity = (
+                finding.get("severity")
+                if isinstance(finding, dict)
+                else None
+            )
+
+            if not isinstance(severity, str) or severity not in allowed_severities:
+                severity = "UNKNOWN"
+
+            print(f"Finding {index}: {severity}")
+
 
         passed = status == "PASS" and findings == []
 
