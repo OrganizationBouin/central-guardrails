@@ -50,7 +50,7 @@ review_input = json.dumps({
 
 payload = {
     "model": "claude-haiku-5-5",
-    "max_tokens": 2048,
+    "max_tokens": 8192,
     "system": system_prompt,
     "messages": [
         {
