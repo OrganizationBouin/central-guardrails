@@ -1,0 +1,157 @@
+name: Guardrails Quality Gate
+
+on:
+  pull_request:
+    branches: [main]
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  guardrails-validation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Fetch guardrails revision
+        env:
+          REVIEW_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          if [[ ! "$REVIEW_SHA" =~ ^[a-f0-9]{40}$ ]]; then
+            echo "Validation blocked: invalid commit identifier."
+            exit 1
+          fi
+
+          git init guardrails
+          cd guardrails
+
+          git remote add origin \
+            https://github.com/OrganizationBouin/central-guardrails.git
+
+          git fetch --depth 1 origin "$REVIEW_SHA"
+          git checkout --detach "$REVIEW_SHA"
+
+          test "$(git rev-parse HEAD)" = "$REVIEW_SHA"
+
+          echo "Guardrails revision verified."
+
+      - name: Validate mandatory files
+        working-directory: guardrails
+        run: |
+          set -euo pipefail
+
+          REQUIRED_FILES=(
+            ".github/workflows/quality-gate.yml"
+            ".github/workflows/guardrails-ci.yml"
+            "scripts/security_review.py"
+            "policies/manifest.json"
+            "policies/control-context.json"
+            "policies/security-rules.json"
+            "skills/security-review/SKILL.md"
+          )
+
+          for FILE in "${REQUIRED_FILES[@]}"; do
+            if [[ ! -f "$FILE" || ! -s "$FILE" || -L "$FILE" ]]; then
+              echo "Validation blocked: missing or invalid mandatory file."
+              exit 1
+            fi
+
+            echo "Mandatory file verified: $FILE"
+          done
+
+      - name: Validate JSON policies
+        working-directory: guardrails
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          def reject_duplicates(pairs):
+              result = {}
+
+              for key, value in pairs:
+                  if key in result:
+                      raise ValueError("Duplicate JSON key.")
+
+                  result[key] = value
+
+              return result
+
+          def reject_constant(value):
+              raise ValueError("Invalid JSON constant.")
+
+          policies = [
+              "policies/manifest.json",
+              "policies/control-context.json",
+              "policies/security-rules.json"
+          ]
+
+          for filename in policies:
+              try:
+                  data = json.loads(
+                      Path(filename).read_text(encoding="utf-8"),
+                      object_pairs_hook=reject_duplicates,
+                      parse_constant=reject_constant
+                  )
+
+                  if not isinstance(data, dict):
+                      raise ValueError("Invalid policy structure.")
+
+                  if type(data.get("schema_version")) is not int:
+                      raise ValueError("Invalid schema version.")
+
+                  if data["schema_version"] != 1:
+                      raise ValueError("Unsupported schema version.")
+
+              except Exception:
+                  raise SystemExit(
+                      f"Validation blocked: invalid policy {filename}."
+                  )
+
+              print(f"JSON policy verified: {filename}")
+          PY
+
+      - name: Validate Python syntax
+        working-directory: guardrails
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import ast
+          from pathlib import Path
+
+          files = list(Path("scripts").rglob("*.py"))
+
+          if not files:
+              raise SystemExit(
+                  "Validation blocked: no Python scripts found."
+              )
+
+          for file in files:
+              if file.is_symlink():
+                  raise SystemExit(
+                      "Validation blocked: symbolic link detected."
+                  )
+
+              try:
+                  ast.parse(
+                      file.read_text(encoding="utf-8")
+                  )
+
+              except Exception:
+                  raise SystemExit(
+                      "Validation blocked: invalid Python syntax."
+                  )
+
+          print(f"Python syntax verified: {len(files)} file(s).")
+          PY
+
+      - name: Guardrails validation result
+        run: |
+          echo "Guardrails Quality Gate: PASS"
