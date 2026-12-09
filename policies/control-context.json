@@ -52,7 +52,18 @@
     "dynamic_skill_loading": true,
     "deterministic_security_scanning": false,
     "prompt_injection_protection_verified": false,
-    "immutable_pr_review_input_verified": false
+    "immutable_pr_review_input_verified": true,
+      "review_evidence": {
+        "commit_specific_diff": true,
+        "revision_metadata_validation": true,
+        "diff_sha256_integrity_check": true,
+        "central_revision_validation": true,
+        "application_evidence_marked_untrusted": true,
+        "successful_execution_verified": true,
+        "negative_integrity_tests_completed": false,
+        "diff_completeness_verified": false,
+        "fork_support_verified": false
+      }
   },
   "accepted_poc_risks": [
     {
