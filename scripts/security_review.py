@@ -172,6 +172,8 @@ Review instructions:
 
         print("Review status:", status)
         print("Number of findings:", len(findings))
+        print("Review explanation:", review.get("explanation"))
+        print("Findings:", json.dumps(findings, indent=2))
 
         passed = status == "PASS" and findings == []
 
