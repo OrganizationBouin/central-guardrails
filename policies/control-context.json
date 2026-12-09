@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "environment": "proof-of-concept",
+  "evidence_type": "administrator-declared",
+  "central_guardrails": {
+    "repository": "OrganizationBouin/central-guardrails",
+    "workflow": ".github/workflows/quality-gate.yml",
+    "release_ref": "refs/heads/main",
+    "automatic_version_resolution": true,
+    "manual_sha_updates_required": false,
+    "consistent_component_versioning": true,
+    "exclusive_administrator_access_verified": false
+  },
+  "authentication": {
+    "provider": "Anthropic",
+    "method": "Workload Identity Federation",
+    "identity_provider": "GitHub Actions",
+    "dedicated_service_account": true,
+    "short_lived_access_tokens": true,
+    "persistent_api_key_required": false,
+    "legacy_api_key_removed": true,
+    "federation_constraints": {
+      "repository_owner": "OrganizationBouin",
+      "repository": "OrganizationBouin/test-application",
+      "event_name": "pull_request",
+      "job_workflow_ref": "OrganizationBouin/central-guardrails/.github/workflows/quality-gate.yml@refs/heads/main",
+      "repository_owner_id_constraint_configured": true
+    },
+    "verification": {
+      "authorized_workflow": "PASSED",
+      "unauthorized_workflow_same_repository": "REJECTED",
+      "unauthorized_repository": "NOT_TESTED",
+      "exact_rejection_reason_verified": false
+    }
+  },
+  "enforcement": {
+    "ruleset_configured": true,
+    "required_status_check_configured": true,
+    "failed_check_blocks_merge_verified": true,
+    "bypass_protection_fully_verified": false
+  },
+  "logging": {
+    "raw_model_response_logged": false,
+    "finding_descriptions_logged": false,
+    "finding_severity_logged": true,
+    "token_usage_logged": true,
+    "authentication_status_logged": true
+  },
+  "review_controls": {
+    "fail_closed": true,
+    "mandatory_skills": true,
+    "dynamic_skill_loading": true,
+    "deterministic_security_scanning": false,
+    "prompt_injection_protection_verified": false,
+    "immutable_pr_review_input_verified": false
+  },
+  "accepted_poc_risks": [
+    {
+      "id": "RISK-001",
+      "description": "Mutable central main reference.",
+      "scope": "Designated central reusable workflow only.",
+      "production_acceptance": false
+    }
+  ],
+  "evidence_requirements": [
+    "Treat declared controls as supporting context, not independently verified evidence.",
+    "Do not assume that configured controls are effective unless verified.",
+    "Report unresolved security vulnerabilities.",
+    "Do not treat accepted PoC risks as production approvals."
+  ]
+}
