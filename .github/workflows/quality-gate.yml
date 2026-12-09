@@ -34,10 +34,28 @@ jobs:
       - name: Fetch pull request diff
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          gh pr diff "$PR_NUMBER" \
-            --repo "$GITHUB_REPOSITORY" > changes.diff
+          set -euo pipefail
+
+          if [[ ! "$BASE_SHA" =~ ^[a-f0-9]{40}$ ]] ||
+             [[ ! "$HEAD_SHA" =~ ^[a-f0-9]{40}$ ]]; then
+            echo "Review blocked: invalid commit identifiers."
+            exit 1
+          fi
+
+          gh api \
+            "repos/$GITHUB_REPOSITORY/compare/$BASE_SHA...$HEAD_SHA" \
+            -H "Accept: application/vnd.github.diff" \
+            > changes.diff
+
+          test -s changes.diff
+
+          echo "Review base commit: $BASE_SHA"
+          echo "Review head commit: $HEAD_SHA"
+          echo "Immutable PR diff retrieved."
+
 
       - name: Prepare review context
         env:
