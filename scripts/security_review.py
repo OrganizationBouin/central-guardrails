@@ -191,7 +191,23 @@ def validate_review(review, rule_map, allowed_severities):
     }
 
     if set(review.keys()) != expected_fields:
+        missing_fields = expected_fields - set(review.keys())
+        unexpected_fields = set(review.keys()) - expected_fields
+
+        print(
+            "Missing required fields:",
+            ", ".join(sorted(missing_fields)) or "None",
+            flush=True
+        )
+
+        print(
+            "Number of unexpected fields:",
+            len(unexpected_fields),
+            flush=True
+        )
+
         sys.exit("Review blocked: invalid response fields.")
+
 
     status = review["status"]
     findings = review["findings"]
