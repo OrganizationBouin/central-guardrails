@@ -74,6 +74,9 @@ jobs:
               ).read_text(),
               "policy_manifest": json.loads(
                   (root / "policies/manifest.json").read_text()
+              ),
+              "control_context": json.loads(
+                  (root / "policies/control-context.json").read_text()
               )
           }
 
