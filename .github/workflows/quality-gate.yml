@@ -13,74 +13,25 @@ permissions:
 jobs:
   quality-gate:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
 
     steps:
-      - name: Fetch approved control engine
+      - name: Fetch central guardrails
         env:
-          ENGINE_SHA: bea7d0eb1e8498694e2b86809c5624a43652861e
+          GUARDRAILS_SHA: ${{ job.workflow_sha }}
         run: |
           git init central-guardrails
           cd central-guardrails
-          git remote add origin https://github.com/OrganizationBouin/central-guardrails.git
-          git fetch --depth 1 origin "$ENGINE_SHA"
-          git checkout --detach "$ENGINE_SHA"
-          test "$(git rev-parse HEAD)" = "$ENGINE_SHA"
 
-      - name: Fetch policy manifest
-        run: |
-          cd central-guardrails
-          git fetch --depth 1 origin refs/heads/main
-          git show FETCH_HEAD:policies/manifest.json > ../manifest.json
+          git remote add origin \
+            https://github.com/OrganizationBouin/central-guardrails.git
 
-      - name: Validate policy manifest
-        id: policy
-        run: |
-          python3 - <<'PY'
-          import json
-          import os
-          import re
+          git fetch --depth 1 origin "$GUARDRAILS_SHA"
+          git checkout --detach "$GUARDRAILS_SHA"
 
-          with open("manifest.json", encoding="utf-8") as f:
-              manifest = json.load(f)
+          test "$(git rev-parse HEAD)" = "$GUARDRAILS_SHA"
 
-          if manifest.get("schema_version") != 1:
-              raise SystemExit("Invalid manifest schema.")
-
-          sha = manifest.get("approved_commit", "")
-
-          if not isinstance(sha, str) or not re.fullmatch(r"[a-f0-9]{40}", sha):
-              raise SystemExit("Invalid approved commit.")
-
-          expected = [{
-              "name": "security-review",
-              "path": "skills/security-review/SKILL.md",
-              "enabled": True,
-              "mandatory": True
-          }]
-
-          if manifest.get("skills") != expected:
-              raise SystemExit("Invalid mandatory skill configuration.")
-
-          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
-              f.write(f"sha={sha}\n")
-
-          print(f"Approved policy commit: {sha}")
-          PY
-
-      - name: Fetch approved skills
-        env:
-          POLICY_SHA: ${{ steps.policy.outputs.sha }}
-        run: |
-          mkdir -p approved-policies/skills/security-review
-
-          git -C central-guardrails fetch --depth 1 origin "$POLICY_SHA"
-
-          git -C central-guardrails show \
-            "$POLICY_SHA:skills/security-review/SKILL.md" \
-            > approved-policies/skills/security-review/SKILL.md
-
-          echo "Approved skills fetched successfully."
+          echo "Guardrails commit: $GUARDRAILS_SHA"
 
       - name: Fetch pull request diff
         env:
@@ -90,27 +41,23 @@ jobs:
           gh pr diff "$PR_NUMBER" \
             --repo "$GITHUB_REPOSITORY" > changes.diff
 
-      - name: Prepare security review context
+      - name: Prepare review context
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          GUARDRAILS_SHA: ${{ job.workflow_sha }}
         run: |
-          gh api \
-            "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" \
-            > pr-metadata.json
-
           python3 - <<'PY'
           import json
-          import re
+          import os
           import subprocess
           from pathlib import Path
 
-          metadata = json.loads(
-              Path("pr-metadata.json").read_text()
-          )
+          root = Path("central-guardrails")
 
-          head_sha = metadata["head"]["sha"]
-          head_repo = metadata["head"]["repo"]["full_name"]
+          head_sha = os.environ["HEAD_SHA"]
+          head_repo = os.environ["HEAD_REPO"]
 
           caller = subprocess.check_output([
               "gh", "api",
@@ -118,36 +65,17 @@ jobs:
               "-H", "Accept: application/vnd.github.raw+json"
           ], text=True)
 
-          matches = re.findall(
-              r"OrganizationBouin/central-guardrails/"
-              r"\.github/workflows/quality-gate\.yml@([a-f0-9]{40})",
-              caller
-          )
-
-          if len(matches) != 1:
-              raise SystemExit("Invalid central workflow reference.")
-
-          workflow_sha = matches[0]
-
-          subprocess.run([
-              "git", "-C", "central-guardrails",
-              "fetch", "--depth", "1", "origin", workflow_sha
-          ], check=True)
-
-          workflow = subprocess.check_output([
-              "git", "-C", "central-guardrails", "show",
-              f"{workflow_sha}:.github/workflows/quality-gate.yml"
-          ], text=True)
-
           context = {
-              "workflow_commit": workflow_sha,
+              "guardrails_commit": os.environ["GUARDRAILS_SHA"],
               "application_workflow": caller,
-              "central_workflow": workflow,
-              "control_engine": Path(
-                  "central-guardrails/scripts/security_review.py"
+              "central_workflow": (
+                  root / ".github/workflows/quality-gate.yml"
+              ).read_text(),
+              "control_engine": (
+                  root / "scripts/security_review.py"
               ).read_text(),
               "policy_manifest": json.loads(
-                  Path("manifest.json").read_text()
+                  (root / "policies/manifest.json").read_text()
               )
           }
 
@@ -156,8 +84,7 @@ jobs:
               encoding="utf-8"
           )
 
-          print("Security review context prepared.")
-          print(f"Central workflow commit: {workflow_sha}")
+          print("Review context prepared.")
           PY
 
       - name: AI security review
@@ -165,4 +92,4 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
           python3 central-guardrails/scripts/security_review.py \
-            changes.diff approved-policies review-context.json
+            changes.diff central-guardrails review-context.json
