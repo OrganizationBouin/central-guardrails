@@ -477,7 +477,7 @@ review_input = json.dumps({
     "review_mode": review_mode,
     "pull_request_diff": diff,
     "review_context": review_context
-})
+}, separators=(",", ":"), ensure_ascii=False)
 
 access_token = get_anthropic_access_token()
 
@@ -505,6 +505,12 @@ Review instructions:
 - Return valid JSON only, without Markdown.
 - Return exactly the required response and finding fields.
 - Never return PASS with a non-empty findings list.
+- Keep the explanation concise and decision-focused.
+- Keep descriptions and recommendations concise.
+- Avoid repeating the same security finding.
+- Report all distinct security violations.
+- Do not omit findings to reduce response length.
+- Prioritize accuracy over verbosity.
 
 Central security rule catalog:
 """ + json.dumps(catalog, indent=2)
@@ -512,7 +518,9 @@ Central security rule catalog:
 
     payload = {
         "model": "claude-haiku-5-5",
-        "max_tokens": 8192,
+        "max_tokens": (
+            16384 if review_mode == "guardrails" else 8192
+        ),
         "system": system_prompt,
         "messages": [
             {
