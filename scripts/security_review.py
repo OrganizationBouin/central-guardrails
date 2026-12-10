@@ -201,6 +201,33 @@ def load_security_catalog(policy_root):
     return catalog, rule_map, expected_severities
 
 
+def build_review_schema(rule_map, allowed_severities):
+    """Constrain API output; local validation remains authoritative."""
+    return {
+        "type": "object",
+        "properties": {
+            "status": {"type": "string", "enum": ["PASS", "FAIL"]},
+            "findings": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "rule_id": {"type": "string", "enum": sorted(rule_map)},
+                        "severity": {"type": "string", "enum": sorted(allowed_severities)},
+                        "description": {"type": "string"},
+                        "recommendation": {"type": "string"}
+                    },
+                    "required": ["rule_id", "severity", "description", "recommendation"],
+                    "additionalProperties": False
+                }
+            },
+            "explanation": {"type": "string"}
+        },
+        "required": ["status", "findings", "explanation"],
+        "additionalProperties": False
+    }
+
+
 def validate_review(review, rule_map, allowed_severities):
     if not isinstance(review, dict):
         sys.exit("Review blocked: invalid response structure.")
@@ -566,6 +593,12 @@ Central security rule catalog:
             16384 if review_mode == "guardrails" else 8192
         ),
         "system": system_prompt,
+        "output_config": {
+            "format": {
+                "type": "json_schema",
+                "schema": build_review_schema(rule_map, allowed_severities)
+            }
+        },
         "messages": [
             {
                 "role": "user",
@@ -573,6 +606,8 @@ Central security rule catalog:
             }
         ]
     }
+
+    print("Structured outputs: enabled", flush=True)
 
     request = urllib.request.Request(
         "https://api.anthropic.com/v1/messages",
