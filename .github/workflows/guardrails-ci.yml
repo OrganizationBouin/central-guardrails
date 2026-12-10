@@ -48,10 +48,12 @@ jobs:
             ".github/workflows/quality-gate.yml"
             ".github/workflows/guardrails-ci.yml"
             "scripts/security_review.py"
-            "policies/manifest.json"
+            "policies/application-manifest.json"
+            "policies/guardrails-manifest.json"
             "policies/control-context.json"
             "policies/security-rules.json"
             "skills/security-review/SKILL.md"
+            "skills/guardrails-review/SKILL.md"
           )
 
           for FILE in "${REQUIRED_FILES[@]}"; do
@@ -87,7 +89,8 @@ jobs:
               raise ValueError("Invalid JSON constant.")
 
           policies = [
-              "policies/manifest.json",
+              "policies/application-manifest.json",
+              "policies/guardrails-manifest.json",
               "policies/control-context.json",
               "policies/security-rules.json"
           ]
@@ -152,6 +155,204 @@ jobs:
           print(f"Python syntax verified: {len(files)} file(s).")
           PY
 
-      - name: Guardrails validation result
+      - name: Deterministic validation result
         run: |
-          echo "Guardrails Quality Gate: PASS"
+          echo "Guardrails deterministic validation: PASS"
+
+  guardrails-ai-review:
+    needs: guardrails-validation
+
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main'
+
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Fetch central guardrails
+        env:
+          REVIEW_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          if [[ ! "$REVIEW_SHA" =~ ^[a-f0-9]{40}$ ]]; then
+            echo "Review blocked: invalid commit identifier."
+            exit 1
+          fi
+
+          git init guardrails
+          cd guardrails
+
+          git remote add origin \
+            https://github.com/OrganizationBouin/central-guardrails.git
+
+          git fetch --depth 2 origin "$REVIEW_SHA"
+          git checkout --detach "$REVIEW_SHA"
+
+          test "$(git rev-parse HEAD)" = "$REVIEW_SHA"
+
+          echo "Guardrails revision verified."
+
+      - name: Prepare guardrails diff
+        run: |
+          set -euo pipefail
+
+          git -C guardrails diff \
+            --no-ext-diff \
+            --no-textconv \
+            HEAD^ HEAD > guardrails-changes.diff
+
+          test -s guardrails-changes.diff
+
+          echo "Guardrails diff prepared."
+
+      - name: Prepare guardrails review context
+        env:
+          REVIEW_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import subprocess
+          from pathlib import Path
+
+          root = Path("guardrails").resolve()
+
+          head_sha = subprocess.check_output(
+              ["git", "-C", str(root), "rev-parse", "HEAD"],
+              text=True
+          ).strip()
+
+          base_sha = subprocess.check_output(
+              ["git", "-C", str(root), "rev-parse", "HEAD^"],
+              text=True
+          ).strip()
+
+          if head_sha != os.environ["REVIEW_SHA"]:
+              raise SystemExit(
+                  "Review blocked: revision mismatch."
+              )
+
+          required_files = [
+              ".github/workflows/quality-gate.yml",
+              ".github/workflows/guardrails-ci.yml",
+              "scripts/security_review.py",
+              "policies/application-manifest.json",
+              "policies/guardrails-manifest.json",
+              "policies/control-context.json",
+              "policies/security-rules.json",
+              "skills/security-review/SKILL.md",
+              "skills/guardrails-review/SKILL.md"
+          ]
+
+          snapshot = {}
+
+          for relative_path in required_files:
+              path = root / relative_path
+
+              if (
+                  path.is_symlink()
+                  or not path.resolve().is_relative_to(root)
+                  or not path.is_file()
+              ):
+                  raise SystemExit(
+                      "Review blocked: invalid snapshot file."
+                  )
+
+              content = path.read_text(encoding="utf-8")
+
+              if not content.strip():
+                  raise SystemExit(
+                      "Review blocked: empty snapshot file."
+                  )
+
+              snapshot[relative_path] = content
+
+          diff = Path(
+              "guardrails-changes.diff"
+          ).read_bytes()
+
+          if not diff.strip() or len(diff) > 50000:
+              raise SystemExit(
+                  "Review blocked: empty or oversized diff."
+              )
+
+          context = {
+              "review_scope": "central_guardrails",
+
+              "review_trigger": "manual_main_review",
+
+              "guardrails_commit": head_sha,
+
+              "pull_request_revision": {
+                  "base_sha": base_sha,
+                  "head_sha": head_sha,
+                  "head_repository":
+                      "OrganizationBouin/central-guardrails",
+                  "diff_source": "local_git_comparison",
+                  "diff_sha256":
+                      hashlib.sha256(diff).hexdigest(),
+                  "is_pull_request": False
+              },
+
+              "evidence_provenance": {
+                  "snapshot_revision": head_sha,
+                  "revision_verified": True,
+                  "snapshot_trust": "review_data",
+                  "control_context":
+                      "administrator-declared",
+                  "independently_verified": False,
+                  "review_limitations": [
+                      "Manual review of the current main revision.",
+                      "Diff covers the latest commit only.",
+                      "Main is not yet protected during the PoC.",
+                      "Independent pre-merge AI review is not yet implemented."
+                  ]
+              },
+
+              "control_context": json.loads(
+                  snapshot["policies/control-context.json"]
+              ),
+
+              "guardrails_snapshot": snapshot
+          }
+
+          serialized_context = json.dumps(context)
+
+          if len(serialized_context.encode("utf-8")) > 100000:
+              raise SystemExit(
+                  "Review blocked: oversized review context."
+              )
+
+          Path("guardrails-review-context.json").write_text(
+              serialized_context,
+              encoding="utf-8"
+          )
+
+          print("Guardrails snapshot prepared.")
+          print("Guardrails revision metadata verified.")
+          print("Guardrails review context prepared.")
+          PY
+
+      - name: AI guardrails review
+        env:
+          ANTHROPIC_FEDERATION_RULE_ID: fdrl_013cx4BWKTu1wtptAem2n3gs
+          ANTHROPIC_ORGANIZATION_ID: 4aee06bf-a6fd-4514-851a-9867c7f0c726
+          ANTHROPIC_SERVICE_ACCOUNT_ID: svac_01SAXU2qSR8bUVy63DiGQhzp
+          ANTHROPIC_WORKSPACE_ID: wrkspc_01KAZMcQpNcwaM3xTX8dxiTK
+        run: |
+          set -euo pipefail
+
+          python3 guardrails/scripts/security_review.py \
+            guardrails-changes.diff \
+            guardrails \
+            guardrails-review-context.json \
+            guardrails
