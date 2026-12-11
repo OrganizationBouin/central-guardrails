@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "catalog_version": "1.0.0",
+  "allowed_severities": [
+    "CRITICAL",
+    "HIGH",
+    "MEDIUM",
+    "LOW"
+  ],
+  "rules": [
+    {
+      "rule_id": "CQ-001",
+      "category": "READABILITY",
+      "description": "Code that is unnecessarily difficult to understand or reason about."
+    },
+    {
+      "rule_id": "CQ-002",
+      "category": "COMPLEXITY",
+      "description": "Unnecessary complexity that increases the risk of defects or maintenance costs."
+    },
+    {
+      "rule_id": "CQ-003",
+      "category": "CODE_DUPLICATION",
+      "description": "Significant code duplication that creates maintenance risks or inconsistent behaviour."
+    },
+    {
+      "rule_id": "CQ-004",
+      "category": "MAINTAINABILITY",
+      "description": "Design or implementation choices that materially reduce maintainability or extensibility."
+    },
+    {
+      "rule_id": "CQ-005",
+      "category": "ERROR_HANDLING",
+      "description": "Missing, incorrect or inconsistent error handling that affects application reliability."
+    },
+    {
+      "rule_id": "CQ-006",
+      "category": "DEAD_CODE",
+      "description": "Unreachable, obsolete or unused code that introduces meaningful maintenance risks."
+    },
+    {
+      "rule_id": "CQ-007",
+      "category": "NAMING",
+      "description": "Misleading or ambiguous naming that materially affects code comprehension."
+    },
+    {
+      "rule_id": "CQ-008",
+      "category": "RESOURCE_MANAGEMENT",
+      "description": "Incorrect resource lifecycle management, including resource leaks and unnecessary resource consumption."
+    },
+    {
+      "rule_id": "CQ-009",
+      "category": "CORRECTNESS",
+      "description": "Logical defects, incorrect assumptions or unhandled edge cases that affect expected behaviour."
+    },
+    {
+      "rule_id": "CQ-999",
+      "category": "OTHER_QUALITY_RISK",
+      "description": "Other material code quality risks not covered by an existing rule."
+    }
+  ]
+}
