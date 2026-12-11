@@ -321,17 +321,15 @@ def validate_review(review, rule_map, allowed_severities):
     return status, validated_findings
 
 
-# The optional mode is selected by the trusted central workflow.
-# Keep the original three-argument invocation during migration.
-if len(sys.argv) not in (4, 5):
+# The explicit mode is selected by the trusted central workflow.
+if len(sys.argv) != 5:
     sys.exit(
         "Usage: security_review.py "
         "<diff-file> <policy-root> <context-file> "
-        "[application|guardrails]"
+        "<application|guardrails>"
     )
 
-legacy_invocation = len(sys.argv) == 4
-review_mode = "application" if legacy_invocation else sys.argv[4]
+review_mode = sys.argv[4]
 
 mode_config = {
     "application": (
@@ -346,9 +344,6 @@ if review_mode not in mode_config:
     sys.exit("Review blocked: unsupported review mode.")
 
 manifest_name, required_skill = mode_config[review_mode]
-
-if legacy_invocation:
-    manifest_name = "policies/manifest.json"
 
 policy_root = Path(sys.argv[2]).resolve()
 manifest_path = policy_root / manifest_name
