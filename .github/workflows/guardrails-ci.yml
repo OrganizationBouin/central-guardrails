@@ -3,7 +3,6 @@ name: Guardrails Quality Gate
 on:
   pull_request:
     branches: [main]
-
   workflow_dispatch:
 
 permissions:
@@ -13,37 +12,29 @@ jobs:
   guardrails-validation:
     runs-on: ubuntu-latest
     timeout-minutes: 10
-
     steps:
       - name: Fetch guardrails revision
         env:
           REVIEW_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-
           if [[ ! "$REVIEW_SHA" =~ ^[a-f0-9]{40}$ ]]; then
             echo "Validation blocked: invalid commit identifier."
             exit 1
           fi
-
           git init guardrails
           cd guardrails
-
           git remote add origin \
             https://github.com/OrganizationBouin/central-guardrails.git
-
           git fetch --depth 1 origin "$REVIEW_SHA"
           git checkout --detach "$REVIEW_SHA"
-
           test "$(git rev-parse HEAD)" = "$REVIEW_SHA"
-
           echo "Guardrails revision verified."
 
       - name: Validate mandatory files
         working-directory: guardrails
         run: |
           set -euo pipefail
-
           REQUIRED_FILES=(
             ".github/workflows/quality-gate.yml"
             ".github/workflows/guardrails-ci.yml"
@@ -55,13 +46,11 @@ jobs:
             "skills/security-review/SKILL.md"
             "skills/guardrails-review/SKILL.md"
           )
-
           for FILE in "${REQUIRED_FILES[@]}"; do
             if [[ ! -f "$FILE" || ! -s "$FILE" || -L "$FILE" ]]; then
               echo "Validation blocked: missing or invalid mandatory file."
               exit 1
             fi
-
             echo "Mandatory file verified: $FILE"
           done
 
@@ -69,54 +58,86 @@ jobs:
         working-directory: guardrails
         run: |
           set -euo pipefail
-
           python3 - <<'PY'
           import json
+          import re
+          from collections import Counter
           from pathlib import Path
+
+          root = Path.cwd().resolve()
 
           def reject_duplicates(pairs):
               result = {}
-
               for key, value in pairs:
                   if key in result:
                       raise ValueError("Duplicate JSON key.")
-
                   result[key] = value
-
               return result
 
           def reject_constant(value):
               raise ValueError("Invalid JSON constant.")
 
-          policies = [
-              "policies/application-manifest.json",
-              "policies/guardrails-manifest.json",
-              "policies/control-context.json",
-              "policies/security-rules.json"
-          ]
+          def validate_manifest(data, required, forbidden):
+              if set(data) != {"schema_version", "policy_version", "skills"}:
+                  raise ValueError("Invalid manifest fields.")
+              version = data["policy_version"]
+              if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+                  raise ValueError("Invalid policy version.")
+              skills = data["skills"]
+              if not isinstance(skills, list) or not skills:
+                  raise ValueError("No configured skills.")
+              expected = {"name", "path", "enabled", "mandatory"}
+              if data["schema_version"] == 2:
+                  expected.add("execution_group")
+              seen = set()
+              groups = Counter()
+              primary = False
+              for skill in skills:
+                  if not isinstance(skill, dict) or set(skill) != expected:
+                      raise ValueError("Invalid skill fields.")
+                  name = skill["name"]
+                  if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9-]+", name) or name in seen:
+                      raise ValueError("Invalid or duplicate skill name.")
+                  seen.add(name)
+                  enabled, mandatory = skill["enabled"], skill["mandatory"]
+                  if type(enabled) is not bool or type(mandatory) is not bool or (mandatory and not enabled):
+                      raise ValueError("Invalid skill flags.")
+                  group = skill.get("execution_group", name)
+                  if not isinstance(group, str) or not re.fullmatch(r"[a-z0-9-]{1,64}", group):
+                      raise ValueError("Invalid execution group.")
+                  if skill["path"] != f"skills/{name}/SKILL.md":
+                      raise ValueError("Invalid skill path.")
+                  if not enabled:
+                      continue
+                  if name == forbidden:
+                      raise ValueError("Skill configured for wrong review mode.")
+                  path = root / skill["path"]
+                  if path.is_symlink() or not path.resolve().is_relative_to(root) or not path.is_file() or not path.read_text(encoding="utf-8").strip():
+                      raise ValueError("Invalid skill file.")
+                  groups[group] += 1
+                  if groups[group] > 4:
+                      raise ValueError("Execution group exceeds four skills.")
+                  primary = primary or (name == required and mandatory)
+              if not primary:
+                  raise ValueError("Required mandatory skill missing.")
 
-          for filename in policies:
+          policies = {
+              "policies/application-manifest.json": 2,
+              "policies/guardrails-manifest.json": 1,
+              "policies/control-context.json": 1,
+              "policies/security-rules.json": 1
+          }
+          for filename, schema in policies.items():
               try:
-                  data = json.loads(
-                      Path(filename).read_text(encoding="utf-8"),
-                      object_pairs_hook=reject_duplicates,
-                      parse_constant=reject_constant
-                  )
-
-                  if not isinstance(data, dict):
-                      raise ValueError("Invalid policy structure.")
-
-                  if type(data.get("schema_version")) is not int:
-                      raise ValueError("Invalid schema version.")
-
-                  if data["schema_version"] != 1:
-                      raise ValueError("Unsupported schema version.")
-
+                  data = json.loads(Path(filename).read_text(encoding="utf-8"), object_pairs_hook=reject_duplicates, parse_constant=reject_constant)
+                  if not isinstance(data, dict) or type(data.get("schema_version")) is not int or data["schema_version"] != schema:
+                      raise ValueError("Unsupported policy schema.")
+                  if filename == "policies/application-manifest.json":
+                      validate_manifest(data, "security-review", "guardrails-review")
+                  elif filename == "policies/guardrails-manifest.json":
+                      validate_manifest(data, "guardrails-review", "security-review")
               except Exception:
-                  raise SystemExit(
-                      f"Validation blocked: invalid policy {filename}."
-                  )
-
+                  raise SystemExit(f"Validation blocked: invalid policy {filename}.")
               print(f"JSON policy verified: {filename}")
           PY
 
@@ -124,34 +145,19 @@ jobs:
         working-directory: guardrails
         run: |
           set -euo pipefail
-
           python3 - <<'PY'
           import ast
           from pathlib import Path
-
           files = list(Path("scripts").rglob("*.py"))
-
           if not files:
-              raise SystemExit(
-                  "Validation blocked: no Python scripts found."
-              )
-
+              raise SystemExit("Validation blocked: no Python scripts found.")
           for file in files:
               if file.is_symlink():
-                  raise SystemExit(
-                      "Validation blocked: symbolic link detected."
-                  )
-
+                  raise SystemExit("Validation blocked: symbolic link detected.")
               try:
-                  ast.parse(
-                      file.read_text(encoding="utf-8")
-                  )
-
+                  ast.parse(file.read_text(encoding="utf-8"))
               except Exception:
-                  raise SystemExit(
-                      "Validation blocked: invalid Python syntax."
-                  )
-
+                  raise SystemExit("Validation blocked: invalid Python syntax.")
           print(f"Python syntax verified: {len(files)} file(s).")
           PY
 
@@ -161,54 +167,41 @@ jobs:
 
   guardrails-ai-review:
     needs: guardrails-validation
-
     if: >-
       github.event_name == 'workflow_dispatch' &&
       github.ref == 'refs/heads/main'
-
     runs-on: ubuntu-latest
     timeout-minutes: 15
-
     permissions:
       contents: read
       id-token: write
-
     steps:
       - name: Fetch central guardrails
         env:
           REVIEW_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-
           if [[ ! "$REVIEW_SHA" =~ ^[a-f0-9]{40}$ ]]; then
             echo "Review blocked: invalid commit identifier."
             exit 1
           fi
-
           git init guardrails
           cd guardrails
-
           git remote add origin \
             https://github.com/OrganizationBouin/central-guardrails.git
-
           git fetch --depth 2 origin "$REVIEW_SHA"
           git checkout --detach "$REVIEW_SHA"
-
           test "$(git rev-parse HEAD)" = "$REVIEW_SHA"
-
           echo "Guardrails revision verified."
 
       - name: Prepare guardrails diff
         run: |
           set -euo pipefail
-
           git -C guardrails diff \
             --no-ext-diff \
             --no-textconv \
             HEAD^ HEAD > guardrails-changes.diff
-
           test -s guardrails-changes.diff
-
           echo "Guardrails diff prepared."
 
       - name: Prepare guardrails review context
@@ -216,7 +209,6 @@ jobs:
           REVIEW_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-
           python3 - <<'PY'
           import hashlib
           import json
@@ -225,22 +217,10 @@ jobs:
           from pathlib import Path
 
           root = Path("guardrails").resolve()
-
-          head_sha = subprocess.check_output(
-              ["git", "-C", str(root), "rev-parse", "HEAD"],
-              text=True
-          ).strip()
-
-          base_sha = subprocess.check_output(
-              ["git", "-C", str(root), "rev-parse", "HEAD^"],
-              text=True
-          ).strip()
-
+          head_sha = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
+          base_sha = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD^"], text=True).strip()
           if head_sha != os.environ["REVIEW_SHA"]:
-              raise SystemExit(
-                  "Review blocked: revision mismatch."
-              )
-
+              raise SystemExit("Review blocked: revision mismatch.")
           required_files = [
               ".github/workflows/quality-gate.yml",
               ".github/workflows/guardrails-ci.yml",
@@ -252,63 +232,39 @@ jobs:
               "skills/security-review/SKILL.md",
               "skills/guardrails-review/SKILL.md"
           ]
-
+          # Include every enabled skill from both validated manifests.
+          for manifest_name in ("application-manifest.json", "guardrails-manifest.json"):
+              manifest = json.loads((root / "policies" / manifest_name).read_text(encoding="utf-8"))
+              required_files.extend(skill["path"] for skill in manifest["skills"] if skill["enabled"])
           snapshot = {}
-
-          for relative_path in required_files:
+          for relative_path in dict.fromkeys(required_files):
               path = root / relative_path
-
-              if (
-                  path.is_symlink()
-                  or not path.resolve().is_relative_to(root)
-                  or not path.is_file()
-              ):
-                  raise SystemExit(
-                      "Review blocked: invalid snapshot file."
-                  )
-
+              if path.is_symlink() or not path.resolve().is_relative_to(root) or not path.is_file():
+                  raise SystemExit("Review blocked: invalid snapshot file.")
               content = path.read_text(encoding="utf-8")
-
               if not content.strip():
-                  raise SystemExit(
-                      "Review blocked: empty snapshot file."
-                  )
-
+                  raise SystemExit("Review blocked: empty snapshot file.")
               snapshot[relative_path] = content
-
-          diff = Path(
-              "guardrails-changes.diff"
-          ).read_bytes()
-
+          diff = Path("guardrails-changes.diff").read_bytes()
           if not diff.strip() or len(diff) > 50000:
-              raise SystemExit(
-                  "Review blocked: empty or oversized diff."
-              )
-
+              raise SystemExit("Review blocked: empty or oversized diff.")
           context = {
               "review_scope": "central_guardrails",
-
               "review_trigger": "manual_main_review",
-
               "guardrails_commit": head_sha,
-
               "pull_request_revision": {
                   "base_sha": base_sha,
                   "head_sha": head_sha,
-                  "head_repository":
-                      "OrganizationBouin/central-guardrails",
+                  "head_repository": "OrganizationBouin/central-guardrails",
                   "diff_source": "local_git_comparison",
-                  "diff_sha256":
-                      hashlib.sha256(diff).hexdigest(),
+                  "diff_sha256": hashlib.sha256(diff).hexdigest(),
                   "is_pull_request": False
               },
-
               "evidence_provenance": {
                   "snapshot_revision": head_sha,
                   "revision_verified": True,
                   "snapshot_trust": "review_data",
-                  "control_context":
-                      "administrator-declared",
+                  "control_context": "administrator-declared",
                   "independently_verified": False,
                   "review_limitations": [
                       "Manual review of the current main revision.",
@@ -317,26 +273,13 @@ jobs:
                       "Independent pre-merge AI review is not yet implemented."
                   ]
               },
-
-              "control_context": json.loads(
-                  snapshot["policies/control-context.json"]
-              ),
-
+              "control_context": json.loads(snapshot["policies/control-context.json"]),
               "guardrails_snapshot": snapshot
           }
-
           serialized_context = json.dumps(context)
-
           if len(serialized_context.encode("utf-8")) > 100000:
-              raise SystemExit(
-                  "Review blocked: oversized review context."
-              )
-
-          Path("guardrails-review-context.json").write_text(
-              serialized_context,
-              encoding="utf-8"
-          )
-
+              raise SystemExit("Review blocked: oversized review context.")
+          Path("guardrails-review-context.json").write_text(serialized_context, encoding="utf-8")
           print("Guardrails snapshot prepared.")
           print("Guardrails revision metadata verified.")
           print("Guardrails review context prepared.")
@@ -350,7 +293,6 @@ jobs:
           ANTHROPIC_WORKSPACE_ID: wrkspc_01KAZMcQpNcwaM3xTX8dxiTK
         run: |
           set -euo pipefail
-
           python3 guardrails/scripts/security_review.py \
             guardrails-changes.diff \
             guardrails \
