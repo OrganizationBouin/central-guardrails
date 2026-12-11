@@ -1,6 +1,6 @@
 {
   "schema_version": 3,
-  "policy_version": "1.3.0",
+  "policy_version": "1.4.0",
   "skills": [
     {
       "name": "security-review",
@@ -8,7 +8,7 @@
       "rule_catalog": "policies/security-rules.json",
       "enabled": true,
       "mandatory": true,
-      "execution_group": "application-review"
+      "execution_group": "security-review"
     },
     {
       "name": "code-quality-review",
@@ -16,7 +16,7 @@
       "rule_catalog": "policies/code-quality-rules.json",
       "enabled": true,
       "mandatory": true,
-      "execution_group": "application-review"
+      "execution_group": "code-quality-review"
     }
   ]
 }
