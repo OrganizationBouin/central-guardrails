@@ -353,8 +353,11 @@ manifest = load_json_file(manifest_path, "manifest")
 if type(manifest.get("schema_version")) is not int:
     sys.exit("Review blocked: invalid manifest schema.")
 
-if manifest["schema_version"] != 1:
+if manifest["schema_version"] not in (1, 2):
     sys.exit("Review blocked: unsupported manifest schema.")
+
+if set(manifest) != {"schema_version", "policy_version", "skills"}:
+    sys.exit("Review blocked: invalid manifest fields.")
 
 policy_version = manifest.get("policy_version")
 
@@ -373,11 +376,18 @@ if not isinstance(skills, list) or not skills:
     sys.exit("Review blocked: no skills configured.")
 
 active_skills = []
+execution_groups = {}
 seen_names = set()
 
 for entry in skills:
     if not isinstance(entry, dict):
         sys.exit("Review blocked: invalid skill configuration.")
+
+    expected_entry_fields = {"name", "path", "enabled", "mandatory"}
+    if manifest["schema_version"] == 2:
+        expected_entry_fields.add("execution_group")
+    if set(entry) != expected_entry_fields:
+        sys.exit("Review blocked: invalid skill configuration fields.")
 
     name = entry.get("name")
     path = entry.get("path")
@@ -399,6 +409,12 @@ for entry in skills:
 
     if mandatory and not enabled:
         sys.exit("Review blocked: mandatory skill disabled.")
+
+    group = entry.get("execution_group", name)
+    if not isinstance(group, str) or not re.fullmatch(
+        r"[a-z0-9-]{1,64}", group
+    ):
+        sys.exit("Review blocked: invalid execution group.")
 
     if not enabled:
         continue
@@ -423,6 +439,7 @@ for entry in skills:
         sys.exit(f"Review blocked: empty skill {name}.")
 
     active_skills.append((name, skill, mandatory))
+    execution_groups.setdefault(group, []).append((name, skill, mandatory))
 
 if not any(
     name == required_skill and mandatory
@@ -495,7 +512,7 @@ if review_mode == "guardrails":
     ):
         sys.exit("Review blocked: invalid guardrails snapshot.")
 
-def build_review_input(review_mode, diff, review_context, name, skill, catalog):
+def build_review_input(review_mode, diff, review_context, group_skills, catalog):
     # Deduplicate only identical evidence. Validate the full snapshot first.
     # Proposed policy or skill changes remain visible when they differ.
     context = dict(review_context)
@@ -521,10 +538,11 @@ def build_review_input(review_mode, diff, review_context, name, skill, catalog):
                 references[path] = location
                 del snapshot[path]
 
-        skill_path = f"skills/{name}/SKILL.md"
-        if snapshot.get(skill_path) == skill:
-            references[skill_path] = "system prompt: active skill text"
-            del snapshot[skill_path]
+        for name, skill, _ in group_skills:
+            skill_path = f"skills/{name}/SKILL.md"
+            if snapshot.get(skill_path) == skill:
+                references[skill_path] = f"system prompt: active skill {name}"
+                del snapshot[skill_path]
 
         context["guardrails_snapshot"] = snapshot
         context["identical_snapshot_references"] = references
@@ -537,14 +555,46 @@ def build_review_input(review_mode, diff, review_context, name, skill, catalog):
     }, separators=(",", ":"), ensure_ascii=False)
 
 
+# Bound grouped schema size and review complexity for this PoC.
+if any(len(group_skills) > 4 for group_skills in execution_groups.values()):
+    sys.exit("Review blocked: execution group exceeds four skills.")
+
 access_token = get_anthropic_access_token()
 
 
-def run_review(name, skill):
-    print(f"Running skill: {name}", flush=True)
+def build_group_schema(names, rule_map, allowed_severities):
+    return {
+        "type": "object",
+        "properties": {
+            name: build_review_schema(rule_map, allowed_severities)
+            for name in names
+        },
+        "required": names,
+        "additionalProperties": False
+    }
 
+
+def validate_group(review, names, rule_map, allowed_severities):
+    if not isinstance(review, dict) or set(review) != set(names):
+        sys.exit("Review blocked: missing or unexpected skill results.")
+    return {
+        name: validate_review(review[name], rule_map, allowed_severities)
+        for name in names
+    }
+
+
+def run_review(group, group_skills):
+    names = [name for name, _, _ in group_skills]
+    grouped = len(names) > 1
+    print(f"Execution group: {group}", flush=True)
+    for name in names:
+        print(f"Running skill: {name}", flush=True)
+
+    skill_text = "\n\n".join(
+        f"Central skill: {name}\n{skill}" for name, skill, _ in group_skills
+    )
     system_prompt = (
-        skill + "\n\nReview mode: " + review_mode + "\n" + """
+        skill_text + "\n\nReview mode: " + review_mode + "\n" + """
 
 Review instructions:
 - Evaluate the resulting code after the proposed changes.
@@ -578,20 +628,35 @@ Central security rule catalog:
 """ + json.dumps(catalog, indent=2)
     )
 
+    if grouped:
+        system_prompt += (
+            "\n\nGrouped response contract (takes precedence over individual "
+            "skill output formatting): Return exactly one JSON object keyed by "
+            "the following skill names: " + json.dumps(names) + ". "
+            "Each key must contain that skill's own status, findings and explanation. "
+            "Apply every skill separately to the shared evidence. Do not omit, "
+            "combine or transfer findings between skills to reduce output. "
+            "Do not return an overall verdict. Insufficient evidence for any "
+            "skill must produce FAIL for that skill."
+        )
+    schema = (
+        build_group_schema(names, rule_map, allowed_severities)
+        if grouped else build_review_schema(rule_map, allowed_severities)
+    )
     review_input = build_review_input(
-        review_mode, diff, review_context, name, skill, catalog
+        review_mode, diff, review_context, group_skills, catalog
     )
 
     payload = {
         "model": "claude-haiku-5-5",
         "max_tokens": (
-            16384 if review_mode == "guardrails" else 8192
+            16384 if review_mode == "guardrails" or grouped else 8192
         ),
         "system": system_prompt,
         "output_config": {
             "format": {
                 "type": "json_schema",
-                "schema": build_review_schema(rule_map, allowed_severities)
+                "schema": schema
             }
         },
         "messages": [
@@ -666,32 +731,28 @@ Central security rule catalog:
 
         review = parse_strict_json(text)
 
-        status, findings = validate_review(
-            review,
-            rule_map,
-            allowed_severities
-        )
+        if grouped:
+            results = validate_group(review, names, rule_map, allowed_severities)
+        else:
+            results = {names[0]: validate_review(review, rule_map, allowed_severities)}
 
-        print("Review status:", status)
-        print("Number of findings:", len(findings))
-
-        # Log only validated identifiers and severity levels.
-        # Categories are resolved from the central catalog.
-        # Never log model-generated descriptions,
-        # recommendations or explanations.
-
-        for finding in findings:
-            print(
-                f"{finding['rule_id']} | "
-                f"{finding['severity']:<8} | "
-                f"{finding['category']}"
-            )
-
-        passed = status == "PASS" and findings == []
-
-        print(f"{name}: {'PASS' if passed else 'FAIL'}")
-
-        return passed
+        failed = []
+        for name in names:
+            status, findings = results[name]
+            print(f"Skill result: {name}")
+            print("Review status:", status)
+            print("Number of findings:", len(findings))
+            for finding in findings:
+                print(
+                    f"{finding['rule_id']} | "
+                    f"{finding['severity']:<8} | "
+                    f"{finding['category']}"
+                )
+            passed = status == "PASS" and not findings
+            print(f"{name}: {'PASS' if passed else 'FAIL'}")
+            if not passed:
+                failed.append(name)
+        return failed
 
     except urllib.error.HTTPError as error:
         sys.exit(f"Review failed: API HTTP {error.code}")
@@ -709,9 +770,10 @@ print("Active skills:", len(active_skills))
 
 failed_skills = []
 
-for name, skill, mandatory in active_skills:
-    if not run_review(name, skill):
-        failed_skills.append(name)
+print("Execution groups:", len(execution_groups))
+# All enabled skills remain blocking, including non-mandatory skills.
+for group, group_skills in execution_groups.items():
+    failed_skills.extend(run_review(group, group_skills))
 
 gate_name = (
     "Central Quality Gate" if review_mode == "application"
