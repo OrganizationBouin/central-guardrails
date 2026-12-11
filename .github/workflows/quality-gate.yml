@@ -94,16 +94,14 @@ jobs:
           }
 
           Path("diff-metadata.json").write_text(
-              json.dumps(metadata, indent=2),
+              json.dumps(metadata),
               encoding="utf-8"
           )
           PY
 
-          echo "Review base commit: $BASE_SHA"
-          echo "Review head commit: $HEAD_SHA"
           echo "Commit-specific PR diff retrieved."
 
-      - name: Prepare review context
+      - name: Prepare application review context
         env:
           GH_TOKEN: ${{ github.token }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -120,21 +118,27 @@ jobs:
           import subprocess
           from pathlib import Path
 
-          root = Path("central-guardrails")
+          root = Path("central-guardrails").resolve()
 
           base_sha = os.environ["BASE_SHA"]
           head_sha = os.environ["HEAD_SHA"]
           head_repo = os.environ["HEAD_REPO"]
           guardrails_sha = os.environ["GUARDRAILS_SHA"]
 
-          def read_central_file(path):
-              return (root / path).read_text(
-                  encoding="utf-8"
-              )
+          def read_central_json(relative_path):
+              path = root / relative_path
 
-          def read_central_json(path):
+              if (
+                  path.is_symlink()
+                  or not path.resolve().is_relative_to(root)
+                  or not path.is_file()
+              ):
+                  raise SystemExit(
+                      "Review blocked: invalid central policy file."
+                  )
+
               data = json.loads(
-                  read_central_file(path)
+                  path.read_text(encoding="utf-8")
               )
 
               if not isinstance(data, dict):
@@ -196,6 +200,7 @@ jobs:
               )
 
           context = {
+              "review_scope": "application",
               "guardrails_commit": guardrails_sha,
 
               "pull_request_revision": {
@@ -230,28 +235,34 @@ jobs:
 
               "application_workflow": caller,
 
-              "central_workflow": read_central_file(
-                  ".github/workflows/quality-gate.yml"
-              ),
-
-              "control_engine": read_central_file(
-                  "scripts/security_review.py"
-              ),
-
               "policy_manifest": read_central_json(
-                  "policies/manifest.json"
+                  "policies/application-manifest.json"
               ),
 
               "control_context": read_central_json(
                   "policies/control-context.json"
-              )
+              ),
+
+              "review_limitations": [
+                  "Review is limited to supplied application evidence.",
+                  "Central platform source is reviewed separately.",
+                  "Central platform AI review is currently manual.",
+                  "Mandatory independent pre-merge platform review "
+                  "is not yet implemented."
+              ]
           }
 
           serialized_context = json.dumps(
-              context, indent=2
+              context,
+              separators=(",", ":"),
+              ensure_ascii=False
           )
 
-          if len(serialized_context.encode("utf-8")) > 100000:
+          context_size = len(
+              serialized_context.encode("utf-8")
+          )
+
+          if context_size > 100000:
               raise SystemExit(
                   "Review blocked: oversized review context."
               )
@@ -264,7 +275,8 @@ jobs:
           print("Guardrails revision verified.")
           print("PR revision metadata verified.")
           print("Diff integrity verified.")
-          print("Review context prepared.")
+          print("Application review context prepared.")
+          print("Review context size:", context_size, "bytes")
           PY
 
       - name: AI security review
@@ -277,4 +289,7 @@ jobs:
           set -euo pipefail
 
           python3 central-guardrails/scripts/security_review.py \
-            changes.diff central-guardrails review-context.json
+            changes.diff \
+            central-guardrails \
+            review-context.json \
+            application
