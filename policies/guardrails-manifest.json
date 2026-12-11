@@ -1,12 +1,14 @@
 {
-  "schema_version": 1,
-  "policy_version": "1.0.0",
+  "schema_version": 3,
+  "policy_version": "1.1.0",
   "skills": [
     {
       "name": "guardrails-review",
       "path": "skills/guardrails-review/SKILL.md",
+      "rule_catalog": "policies/security-rules.json",
       "enabled": true,
-      "mandatory": true
+      "mandatory": true,
+      "execution_group": "guardrails-review"
     }
   ]
 }
