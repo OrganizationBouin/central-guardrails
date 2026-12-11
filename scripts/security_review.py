@@ -126,11 +126,17 @@ def load_json_file(path, label):
     return data
 
 
-def load_security_catalog(policy_root):
-    catalog = load_json_file(
-        policy_root / "policies/security-rules.json",
-        "security rule catalog"
-    )
+def load_rule_catalog(policy_root, relative_path):
+    if not isinstance(relative_path, str) or not re.fullmatch(
+        r"policies/[a-z0-9-]+-rules\.json", relative_path
+    ):
+        sys.exit("Review blocked: invalid rule catalog path.")
+    catalog_path = (policy_root / relative_path).resolve()
+    if not catalog_path.is_relative_to(policy_root / "policies"):
+        sys.exit("Review blocked: unsafe rule catalog path.")
+    catalog = load_json_file(catalog_path, "rule catalog")
+    if set(catalog) != {"schema_version", "catalog_version", "allowed_severities", "rules"}:
+        sys.exit("Review blocked: invalid catalog fields.")
 
     if type(catalog.get("schema_version")) is not int:
         sys.exit("Review blocked: invalid catalog schema.")
@@ -165,20 +171,24 @@ def load_security_catalog(policy_root):
     rules = catalog.get("rules")
 
     if not isinstance(rules, list) or not rules:
-        sys.exit("Review blocked: no security rules configured.")
+        sys.exit("Review blocked: no rules configured.")
 
     rule_map = {}
 
     for rule in rules:
         if not isinstance(rule, dict):
-            sys.exit("Review blocked: invalid security rule.")
+            sys.exit("Review blocked: invalid rule.")
 
-        rule_id = rule.get("id")
+        # Existing security catalog uses id; new catalogs use rule_id.
+        id_fields = {"id", "rule_id"} & set(rule)
+        if len(id_fields) != 1 or set(rule) != id_fields | {"category", "description"}:
+            sys.exit("Review blocked: invalid rule fields.")
+        rule_id = rule[next(iter(id_fields))]
         category = rule.get("category")
         description = rule.get("description")
 
         if not isinstance(rule_id, str) or not re.fullmatch(
-            r"SEC-[0-9]{3}", rule_id
+            r"[A-Z][A-Z0-9]{1,15}-[0-9]{3}", rule_id
         ):
             sys.exit("Review blocked: invalid rule identifier.")
 
@@ -195,8 +205,11 @@ def load_security_catalog(policy_root):
 
         rule_map[rule_id] = category
 
-    if "SEC-999" not in rule_map:
-        sys.exit("Review blocked: fallback security rule missing.")
+    prefixes = {rule_id.rsplit("-", 1)[0] for rule_id in rule_map}
+    if len(prefixes) != 1 or next(iter(prefixes)) + "-999" not in rule_map:
+        sys.exit("Review blocked: catalog must have one rule namespace and a fallback rule.")
+    if relative_path == "policies/security-rules.json" and prefixes != {"SEC"}:
+        sys.exit("Review blocked: invalid security rule namespace.")
 
     return catalog, rule_map, expected_severities
 
@@ -295,7 +308,7 @@ def validate_review(review, rule_map, allowed_severities):
         recommendation = finding["recommendation"]
 
         if not isinstance(rule_id, str) or rule_id not in rule_map:
-            sys.exit("Review blocked: unknown security rule.")
+            sys.exit("Review blocked: rule not assigned to this skill.")
 
         if (
             not isinstance(severity, str)
@@ -353,7 +366,7 @@ manifest = load_json_file(manifest_path, "manifest")
 if type(manifest.get("schema_version")) is not int:
     sys.exit("Review blocked: invalid manifest schema.")
 
-if manifest["schema_version"] not in (1, 2):
+if manifest["schema_version"] not in (1, 2, 3):
     sys.exit("Review blocked: unsupported manifest schema.")
 
 if set(manifest) != {"schema_version", "policy_version", "skills"}:
@@ -366,9 +379,9 @@ if not isinstance(policy_version, str) or not re.fullmatch(
 ):
     sys.exit("Review blocked: invalid policy version.")
 
-catalog, rule_map, allowed_severities = load_security_catalog(
-    policy_root
-)
+catalogs = {}
+skill_catalog_paths = {}
+namespace_owners = {}
 
 skills = manifest.get("skills")
 
@@ -384,8 +397,10 @@ for entry in skills:
         sys.exit("Review blocked: invalid skill configuration.")
 
     expected_entry_fields = {"name", "path", "enabled", "mandatory"}
-    if manifest["schema_version"] == 2:
+    if manifest["schema_version"] >= 2:
         expected_entry_fields.add("execution_group")
+    if manifest["schema_version"] == 3:
+        expected_entry_fields.add("rule_catalog")
     if set(entry) != expected_entry_fields:
         sys.exit("Review blocked: invalid skill configuration fields.")
 
@@ -416,9 +431,6 @@ for entry in skills:
     ):
         sys.exit("Review blocked: invalid execution group.")
 
-    if not enabled:
-        continue
-
     if path != f"skills/{name}/SKILL.md":
         sys.exit("Review blocked: invalid skill path.")
 
@@ -438,6 +450,23 @@ for entry in skills:
     if not skill.strip():
         sys.exit(f"Review blocked: empty skill {name}.")
 
+    catalog_path = entry.get("rule_catalog", "policies/security-rules.json")
+    if not isinstance(catalog_path, str):
+        sys.exit("Review blocked: invalid rule catalog reference.")
+    if name in {"security-review", "guardrails-review"} and catalog_path != "policies/security-rules.json":
+        sys.exit("Review blocked: primary review must use security catalog.")
+    if name == "code-quality-review" and catalog_path != "policies/code-quality-rules.json":
+        sys.exit("Review blocked: code quality review must use its own catalog.")
+    if catalog_path not in catalogs:
+        loaded = load_rule_catalog(policy_root, catalog_path)
+        prefix = next(iter(loaded[1])).rsplit("-", 1)[0]
+        if prefix in namespace_owners and namespace_owners[prefix] != catalog_path:
+            sys.exit("Review blocked: rule namespace collision.")
+        namespace_owners[prefix] = catalog_path
+        catalogs[catalog_path] = loaded
+    if not enabled:
+        continue
+    skill_catalog_paths[name] = catalog_path
     active_skills.append((name, skill, mandatory))
     execution_groups.setdefault(group, []).append((name, skill, mandatory))
 
@@ -512,7 +541,7 @@ if review_mode == "guardrails":
     ):
         sys.exit("Review blocked: invalid guardrails snapshot.")
 
-def build_review_input(review_mode, diff, review_context, group_skills, catalog):
+def build_review_input(review_mode, diff, review_context, group_skills, group_catalogs):
     # Deduplicate only identical evidence. Validate the full snapshot first.
     # Proposed policy or skill changes remain visible when they differ.
     context = dict(review_context)
@@ -528,13 +557,12 @@ def build_review_input(review_mode, diff, review_context, group_skills, catalog)
                 return False
 
         references = {}
-        for path, expected, location in (
-            ("policies/control-context.json", context["control_context"],
-             "review_context.control_context"),
-            ("policies/security-rules.json", catalog,
-             "system prompt: Central security rule catalog")
-        ):
-            if same_json(snapshot[path], expected):
+        evidence_refs = [("policies/control-context.json", context["control_context"],
+                          "review_context.control_context")]
+        evidence_refs.extend((path, catalog, "system prompt: assigned rule catalog " + path)
+                             for path, catalog in group_catalogs.items())
+        for path, expected, location in evidence_refs:
+            if path in snapshot and same_json(snapshot[path], expected):
                 references[path] = location
                 del snapshot[path]
 
@@ -562,11 +590,15 @@ if any(len(group_skills) > 4 for group_skills in execution_groups.values()):
 access_token = get_anthropic_access_token()
 
 
-def build_group_schema(names, rule_map, allowed_severities):
+def rules_for(name):
+    return catalogs[skill_catalog_paths[name]][1:]
+
+
+def build_group_schema(names):
     return {
         "type": "object",
         "properties": {
-            name: build_review_schema(rule_map, allowed_severities)
+            name: build_review_schema(*rules_for(name))
             for name in names
         },
         "required": names,
@@ -574,11 +606,11 @@ def build_group_schema(names, rule_map, allowed_severities):
     }
 
 
-def validate_group(review, names, rule_map, allowed_severities):
+def validate_group(review, names):
     if not isinstance(review, dict) or set(review) != set(names):
         sys.exit("Review blocked: missing or unexpected skill results.")
     return {
-        name: validate_review(review[name], rule_map, allowed_severities)
+        name: validate_review(review[name], *rules_for(name))
         for name in names
     }
 
@@ -586,6 +618,8 @@ def validate_group(review, names, rule_map, allowed_severities):
 def run_review(group, group_skills):
     names = [name for name, _, _ in group_skills]
     grouped = len(names) > 1
+    assignments = {name: skill_catalog_paths[name] for name in names}
+    group_catalogs = {path: catalogs[path][0] for path in dict.fromkeys(assignments.values())}
     print(f"Execution group: {group}", flush=True)
     for name in names:
         print(f"Running skill: {name}", flush=True)
@@ -612,20 +646,23 @@ Review instructions:
 - Do not assume secret references expose secret values.
 - Do not approve unresolved security violations.
 - Never reproduce sensitive values in any output field.
-- Use only rule identifiers from the central rule catalog.
-- Use SEC-999 when no existing rule applies.
+- Apply each skill only within its defined scope.
+- Use only rule identifiers and severities from that skill's assigned catalog.
+- Use that catalog's own fallback rule ending in -999 only when no specific rule applies.
+- Never transfer a finding to another skill's rule namespace.
+- Insufficient essential evidence for a skill must result in FAIL for that skill.
 - Return valid JSON only, without Markdown.
 - Return exactly the required response and finding fields.
 - Never return PASS with a non-empty findings list.
 - Keep the explanation concise and decision-focused.
 - Keep descriptions and recommendations concise.
-- Avoid repeating the same security finding.
-- Report all distinct security violations.
+- Avoid repeating the same finding within a skill.
+- Report all distinct material violations within each skill’s scope.
 - Do not omit findings to reduce response length.
 - Prioritize accuracy over verbosity.
 
-Central security rule catalog:
-""" + json.dumps(catalog, indent=2)
+Skill-to-catalog assignments and central rule catalogs:
+""" + json.dumps({"assignments": assignments, "catalogs": group_catalogs}, separators=(",", ":"))
     )
 
     if grouped:
@@ -640,11 +677,11 @@ Central security rule catalog:
             "skill must produce FAIL for that skill."
         )
     schema = (
-        build_group_schema(names, rule_map, allowed_severities)
-        if grouped else build_review_schema(rule_map, allowed_severities)
+        build_group_schema(names)
+        if grouped else build_review_schema(*rules_for(names[0]))
     )
     review_input = build_review_input(
-        review_mode, diff, review_context, group_skills, catalog
+        review_mode, diff, review_context, group_skills, group_catalogs
     )
 
     payload = {
@@ -732,9 +769,9 @@ Central security rule catalog:
         review = parse_strict_json(text)
 
         if grouped:
-            results = validate_group(review, names, rule_map, allowed_severities)
+            results = validate_group(review, names)
         else:
-            results = {names[0]: validate_review(review, rule_map, allowed_severities)}
+            results = {names[0]: validate_review(review, *rules_for(names[0]))}
 
         failed = []
         for name in names:
@@ -764,8 +801,11 @@ Central security rule catalog:
 print("Review mode:", review_mode, flush=True)
 print("Policy manifest:", manifest_name, flush=True)
 print("Policy version:", policy_version)
-print("Security catalog version:", catalog["catalog_version"])
-print("Security rules:", len(rule_map))
+for path in dict.fromkeys(skill_catalog_paths.values()):
+    catalog, rule_map, _ = catalogs[path]
+    print("Rule catalog:", path)
+    print("Catalog version:", catalog["catalog_version"])
+    print("Rules:", len(rule_map))
 print("Active skills:", len(active_skills))
 
 failed_skills = []
