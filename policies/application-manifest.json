@@ -1,12 +1,21 @@
 {
-  "schema_version": 2,
-  "policy_version": "1.1.0",
+  "schema_version": 3,
+  "policy_version": "1.2.0",
   "skills": [
     {
       "name": "security-review",
       "path": "skills/security-review/SKILL.md",
+      "rule_catalog": "policies/security-rules.json",
       "enabled": true,
       "mandatory": true,
+      "execution_group": "application-review"
+    },
+    {
+      "name": "code-quality-review",
+      "path": "skills/code-quality-review/SKILL.md",
+      "rule_catalog": "policies/code-quality-rules.json",
+      "enabled": false,
+      "mandatory": false,
       "execution_group": "application-review"
     }
   ]
