@@ -77,6 +77,114 @@ jobs:
           def reject_constant(value):
               raise ValueError("Invalid JSON constant.")
 
+          def load_rule_catalog(policy_root, relative_path):
+              if not isinstance(relative_path, str) or not re.fullmatch(
+                  r"policies/[a-z0-9-]+-rules\.json", relative_path
+              ):
+                  raise ValueError("Review blocked: invalid rule catalog path.")
+              catalog_path = (policy_root / relative_path).resolve()
+              if not catalog_path.is_relative_to(policy_root / "policies"):
+                  raise ValueError("Review blocked: unsafe rule catalog path.")
+              if (policy_root / relative_path).is_symlink() or not catalog_path.is_file():
+                  raise ValueError("Invalid catalog file.")
+              catalog = json.loads(catalog_path.read_text(encoding="utf-8"), object_pairs_hook=reject_duplicates, parse_constant=reject_constant)
+              if not isinstance(catalog, dict):
+                  raise ValueError("Invalid catalog object.")
+              if set(catalog) != {"schema_version", "catalog_version", "allowed_severities", "rules"}:
+                  raise ValueError("Review blocked: invalid catalog fields.")
+
+              if type(catalog.get("schema_version")) is not int:
+                  raise ValueError("Review blocked: invalid catalog schema.")
+
+              if catalog["schema_version"] != 1:
+                  raise ValueError("Review blocked: unsupported catalog schema.")
+
+              version = catalog.get("catalog_version")
+
+              if not isinstance(version, str) or not re.fullmatch(
+                  r"[0-9]+\.[0-9]+\.[0-9]+", version
+              ):
+                  raise ValueError("Review blocked: invalid catalog version.")
+
+              severities = catalog.get("allowed_severities")
+
+              if not isinstance(severities, list) or not all(
+                  isinstance(item, str) for item in severities
+              ):
+                  raise ValueError("Review blocked: invalid severity configuration.")
+
+              expected_severities = {
+                  "LOW", "MEDIUM", "HIGH", "CRITICAL"
+              }
+
+              if (
+                  set(severities) != expected_severities
+                  or len(severities) != len(expected_severities)
+              ):
+                  raise ValueError("Review blocked: invalid severity levels.")
+
+              rules = catalog.get("rules")
+
+              if not isinstance(rules, list) or not rules:
+                  raise ValueError("Review blocked: no rules configured.")
+
+              rule_map = {}
+
+              for rule in rules:
+                  if not isinstance(rule, dict):
+                      raise ValueError("Review blocked: invalid rule.")
+
+                  # Existing security catalog uses id; new catalogs use rule_id.
+                  id_fields = {"id", "rule_id"} & set(rule)
+                  if len(id_fields) != 1 or set(rule) != id_fields | {"category", "description"}:
+                      raise ValueError("Review blocked: invalid rule fields.")
+                  rule_id = rule[next(iter(id_fields))]
+                  category = rule.get("category")
+                  description = rule.get("description")
+
+                  if not isinstance(rule_id, str) or not re.fullmatch(
+                      r"[A-Z][A-Z0-9]{1,15}-[0-9]{3}", rule_id
+                  ):
+                      raise ValueError("Review blocked: invalid rule identifier.")
+
+                  if rule_id in rule_map:
+                      raise ValueError("Review blocked: duplicate rule identifier.")
+
+                  if not isinstance(category, str) or not re.fullmatch(
+                      r"[A-Z][A-Z0-9_]{0,63}", category
+                  ):
+                      raise ValueError("Review blocked: invalid rule category.")
+
+                  if not isinstance(description, str) or not description.strip():
+                      raise ValueError("Review blocked: invalid rule description.")
+
+                  rule_map[rule_id] = category
+
+              prefixes = {rule_id.rsplit("-", 1)[0] for rule_id in rule_map}
+              if len(prefixes) != 1 or next(iter(prefixes)) + "-999" not in rule_map:
+                  raise ValueError("Review blocked: catalog must have one rule namespace and a fallback rule.")
+              if relative_path == "policies/security-rules.json" and prefixes != {"SEC"}:
+                  raise ValueError("Review blocked: invalid security rule namespace.")
+
+              return catalog, rule_map, expected_severities
+
+          namespace_owners = {}
+          validated_catalogs = set()
+          def validate_catalog(relative_path):
+              if not isinstance(relative_path, str):
+                  raise ValueError("Invalid catalog reference.")
+              if relative_path in validated_catalogs:
+                  return
+              _, rules, _ = load_rule_catalog(root, relative_path)
+              prefix = next(iter(rules)).rsplit("-", 1)[0]
+              if relative_path == "policies/code-quality-rules.json" and prefix != "CQ":
+                  raise ValueError("Invalid code quality namespace.")
+              if prefix in namespace_owners and namespace_owners[prefix] != relative_path:
+                  raise ValueError("Rule namespace collision.")
+              namespace_owners[prefix] = relative_path
+              validated_catalogs.add(relative_path)
+              print(f"Rule catalog verified: {relative_path}")
+
           def validate_manifest(data, required, forbidden):
               if set(data) != {"schema_version", "policy_version", "skills"}:
                   raise ValueError("Invalid manifest fields.")
@@ -87,8 +195,10 @@ jobs:
               if not isinstance(skills, list) or not skills:
                   raise ValueError("No configured skills.")
               expected = {"name", "path", "enabled", "mandatory"}
-              if data["schema_version"] == 2:
+              if data["schema_version"] >= 2:
                   expected.add("execution_group")
+              if data["schema_version"] == 3:
+                  expected.add("rule_catalog")
               seen = set()
               groups = Counter()
               primary = False
@@ -107,13 +217,18 @@ jobs:
                       raise ValueError("Invalid execution group.")
                   if skill["path"] != f"skills/{name}/SKILL.md":
                       raise ValueError("Invalid skill path.")
-                  if not enabled:
-                      continue
-                  if name == forbidden:
+                  if enabled and name == forbidden:
                       raise ValueError("Skill configured for wrong review mode.")
                   path = root / skill["path"]
                   if path.is_symlink() or not path.resolve().is_relative_to(root) or not path.is_file() or not path.read_text(encoding="utf-8").strip():
                       raise ValueError("Invalid skill file.")
+                  catalog_path = skill["rule_catalog"]
+                  bindings = {"security-review": "policies/security-rules.json", "guardrails-review": "policies/security-rules.json", "code-quality-review": "policies/code-quality-rules.json"}
+                  if name in bindings and catalog_path != bindings[name]:
+                      raise ValueError("Incorrect skill catalog binding.")
+                  validate_catalog(catalog_path)
+                  if not enabled:
+                      continue
                   groups[group] += 1
                   if groups[group] > 4:
                       raise ValueError("Execution group exceeds four skills.")
@@ -122,8 +237,8 @@ jobs:
                   raise ValueError("Required mandatory skill missing.")
 
           policies = {
-              "policies/application-manifest.json": 2,
-              "policies/guardrails-manifest.json": 1,
+              "policies/application-manifest.json": 3,
+              "policies/guardrails-manifest.json": 3,
               "policies/control-context.json": 1,
               "policies/security-rules.json": 1
           }
@@ -232,10 +347,11 @@ jobs:
               "skills/security-review/SKILL.md",
               "skills/guardrails-review/SKILL.md"
           ]
-          # Include every enabled skill from both validated manifests.
+          # Include all configured skills and catalogs, including disabled skills.
           for manifest_name in ("application-manifest.json", "guardrails-manifest.json"):
               manifest = json.loads((root / "policies" / manifest_name).read_text(encoding="utf-8"))
-              required_files.extend(skill["path"] for skill in manifest["skills"] if skill["enabled"])
+              for skill in manifest["skills"]:
+                  required_files.extend((skill["path"], skill["rule_catalog"]))
           snapshot = {}
           for relative_path in dict.fromkeys(required_files):
               path = root / relative_path
