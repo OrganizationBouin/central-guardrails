@@ -335,14 +335,16 @@ def validate_review(review, rule_map, allowed_severities):
 
 
 # The explicit mode is selected by the trusted central workflow.
-if len(sys.argv) != 5:
+if len(sys.argv) not in (5, 6):
     sys.exit(
         "Usage: security_review.py "
         "<diff-file> <policy-root> <context-file> "
-        "<application|guardrails>"
+        "<application|guardrails> [result-file]"
     )
 
 review_mode = sys.argv[4]
+# Optional output for trusted callers; never changes gate decisions.
+result_path = Path(sys.argv[5]) if len(sys.argv) == 6 else None
 
 mode_config = {
     "application": (
@@ -741,8 +743,8 @@ Skill-to-catalog assignments and central rule catalogs:
 
         usage = result.get("usage", {})
 
+        safe_usage = {}
         if isinstance(usage, dict):
-            safe_usage = {}
 
             for field in (
                 "input_tokens",
@@ -789,7 +791,7 @@ Skill-to-catalog assignments and central rule catalogs:
             print(f"{name}: {'PASS' if passed else 'FAIL'}")
             if not passed:
                 failed.append(name)
-        return failed
+        return failed, results, safe_usage
 
     except urllib.error.HTTPError as error:
         sys.exit(f"Review failed: API HTTP {error.code}")
@@ -809,16 +811,44 @@ for path in dict.fromkeys(skill_catalog_paths.values()):
 print("Active skills:", len(active_skills))
 
 failed_skills = []
+completed_results = {}
+group_usage = []
 
 print("Execution groups:", len(execution_groups))
 # All enabled skills remain blocking, including non-mandatory skills.
 for group, group_skills in execution_groups.items():
-    failed_skills.extend(run_review(group, group_skills))
+    failed, results, usage = run_review(group, group_skills)
+    failed_skills.extend(failed)
+    if result_path is not None:
+        completed_results.update({
+            name: {"status": status, "findings": findings}
+            for name, (status, findings) in results.items()
+        })
+        group_usage.append({"execution_group": group, "token_usage": usage})
 
 gate_name = (
     "Central Quality Gate" if review_mode == "application"
     else "Guardrails Quality Gate"
 )
+
+# Emit only fully validated, sanitized results after every group completes.
+# Exclusive creation prevents overwriting existing files. A caller must use
+# a fresh private output path and reject missing or malformed reports.
+if result_path is not None:
+    report = {
+        "schema_version": 1,
+        "review_mode": review_mode,
+        "policy_version": policy_version,
+        "status": "FAIL" if failed_skills else "PASS",
+        "skills": completed_results,
+        "execution_groups": group_usage
+    }
+    try:
+        with result_path.open("x", encoding="utf-8") as output:
+            json.dump(report, output, indent=2)
+            output.write("\n")
+    except OSError:
+        sys.exit("Review blocked: unable to write structured results.")
 
 if failed_skills:
     print("Failed skills:", ", ".join(failed_skills))
