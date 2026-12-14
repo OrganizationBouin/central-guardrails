@@ -4,6 +4,12 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      run_skill_tests:
+        description: Run skill regression tests instead of the platform AI review
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -263,7 +269,7 @@ jobs:
           python3 - <<'PY'
           import ast
           from pathlib import Path
-          files = list(Path("scripts").rglob("*.py"))
+          files = list(Path("scripts").rglob("*.py")) + list(Path("skill-testing").glob("*.py"))
           if not files:
               raise SystemExit("Validation blocked: no Python scripts found.")
           for file in files:
@@ -276,6 +282,12 @@ jobs:
           print(f"Python syntax verified: {len(files)} file(s).")
           PY
 
+      - name: Validate dedicated skill test coverage
+        working-directory: guardrails
+        run: |
+          set -euo pipefail
+          python3 skill-testing/runSkillTests.py --coverage-only
+
       - name: Deterministic validation result
         run: |
           echo "Guardrails deterministic validation: PASS"
@@ -284,7 +296,8 @@ jobs:
     needs: guardrails-validation
     if: >-
       github.event_name == 'workflow_dispatch' &&
-      github.ref == 'refs/heads/main'
+      github.ref == 'refs/heads/main' &&
+      inputs.run_skill_tests != true
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -414,3 +427,43 @@ jobs:
             guardrails \
             guardrails-review-context.json \
             guardrails
+
+  skill-regression-tests:
+    needs: guardrails-validation
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' &&
+      inputs.run_skill_tests == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Fetch central guardrails
+        env:
+          REVIEW_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$REVIEW_SHA" =~ ^[a-f0-9]{40}$ ]]; then
+            echo "Review blocked: invalid commit identifier."
+            exit 1
+          fi
+          git init guardrails
+          cd guardrails
+          git remote add origin \
+            https://github.com/OrganizationBouin/central-guardrails.git
+          git fetch --depth 2 origin "$REVIEW_SHA"
+          git checkout --detach "$REVIEW_SHA"
+          test "$(git rev-parse HEAD)" = "$REVIEW_SHA"
+          echo "Guardrails revision verified."
+
+      - name: Run skill regression tests
+        env:
+          ANTHROPIC_FEDERATION_RULE_ID: fdrl_013cx4BWKTu1wtptAem2n3gs
+          ANTHROPIC_ORGANIZATION_ID: 4aee06bf-a6fd-4514-851a-9867c7f0c726
+          ANTHROPIC_SERVICE_ACCOUNT_ID: svac_01SAXU2qSR8bUVy63DiGQhzp
+          ANTHROPIC_WORKSPACE_ID: wrkspc_01KAZMcQpNcwaM3xTX8dxiTK
+        run: |
+          set -euo pipefail
+          python3 guardrails/skill-testing/runSkillTests.py
