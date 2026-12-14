@@ -6,7 +6,49 @@ on:
 permissions: {}
 
 jobs:
+  dependency-review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    permissions:
+      contents: read
+
+    steps:
+      - name: Validate dependency review context
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+
+          if [[ "$EVENT_NAME" != "pull_request" ]]; then
+            echo "Dependency review blocked: unsupported event."
+            exit 1
+          fi
+
+          for SHA in "$BASE_SHA" "$HEAD_SHA"; do
+            if [[ ! "$SHA" =~ ^[a-f0-9]{40}$ ]]; then
+              echo "Dependency review blocked: invalid commit identifier."
+              exit 1
+            fi
+          done
+
+      - name: Review dependency changes
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          base-ref: ${{ github.event.pull_request.base.sha }}
+          head-ref: ${{ github.event.pull_request.head.sha }}
+          fail-on-severity: high
+          fail-on-scopes: unknown, runtime, development
+          vulnerability-check: true
+          license-check: false
+          warn-only: false
+          comment-summary-in-pr: never
+
   quality-gate:
+    needs: dependency-review
+    if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -16,6 +58,19 @@ jobs:
       id-token: write
 
     steps:
+      - name: Require successful dependency review
+        env:
+          DEPENDENCY_REVIEW_RESULT: ${{ needs.dependency-review.result }}
+        run: |
+          set -euo pipefail
+
+          if [[ "$DEPENDENCY_REVIEW_RESULT" != "success" ]]; then
+            echo "Central Quality Gate: FAIL - dependency review did not pass."
+            exit 1
+          fi
+
+          echo "Dependency review passed."
+
       - name: Validate pull request context
         env:
           EVENT_NAME: ${{ github.event_name }}
