@@ -113,7 +113,17 @@ def discover():
         relative = entry["rule_catalog"]
         require(re.fullmatch(r"policies/[a-z0-9-]+-rules\.json", relative), "Invalid catalog path.")
         catalog = read_json(safe_file(ROOT, relative))
-        require(set(ids) <= {r["rule_id"] for r in catalog["rules"]},
+        catalog_ids = set()
+        for rule in catalog["rules"]:
+            # Match the control engine: legacy catalogs use id, newer ones rule_id.
+            require(isinstance(rule, dict), "Invalid catalog rule.")
+            id_fields = {"id", "rule_id"} & set(rule)
+            require(len(id_fields) == 1, "Invalid catalog rule identifier.")
+            rule_id = rule[next(iter(id_fields))]
+            require(isinstance(rule_id, str) and rule_id not in catalog_ids,
+                    "Invalid or duplicate catalog rule identifier.")
+            catalog_ids.add(rule_id)
+        require(set(ids) <= catalog_ids,
                 f"Expected rule is not in assigned catalog: {path.name}")
         cases[name] = case
     missing = set(active) - set(cases)
