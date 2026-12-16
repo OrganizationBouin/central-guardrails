@@ -35,6 +35,6 @@ CRITICAL: credible catastrophic architectural consequences; HIGH: significant co
 
 Return PASS only if the supplied evidence is sufficient for the required review and no material findings remain. Return FAIL for one or more material findings or insufficient essential evidence. Do not suppress valid findings.
 
-Return exactly status, findings and explanation. Each finding must contain exactly rule_id, severity, description and recommendation. Use only the assigned rule catalog and allowed severities. Identify the relevant component or file, concrete risk and actionable correction. A PASS must have an empty findings array. For insufficient evidence, explain the limitation without inventing findings.
+Return exactly status, findings and explanation. Each finding must follow the exact finding schema supplied by the central control engine, including risk and nullable source location. Use only the assigned rule catalog and allowed severities. Identify the relevant component or file, concrete risk and actionable correction. A PASS must have an empty findings array. For insufficient evidence, explain the limitation without inventing findings.
 
 For grouped execution, comply with the control engine's grouped response contract and keep the assessment independent. The central engine determines the final Quality Gate result.
