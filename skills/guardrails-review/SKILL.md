@@ -276,12 +276,7 @@ Return a valid JSON object containing exactly:
 - findings: list of identified violations
 - explanation: reason for the decision
 
-Each finding must contain exactly:
-
-- rule_id: identifier from the central rule catalog
-- severity: permitted severity from the catalog
-- description: concise description of the violation
-- recommendation: recommended remediation
+Each finding must follow the exact finding schema supplied by the central control engine, including risk and nullable source location.
 
 Do not return a separate category field.
 
