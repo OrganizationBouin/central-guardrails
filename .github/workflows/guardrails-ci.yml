@@ -406,7 +406,11 @@ jobs:
               "guardrails_snapshot": snapshot
           }
           serialized_context = json.dumps(context)
-          if len(serialized_context.encode("utf-8")) > 100000:
+          context_size = len(serialized_context.encode("utf-8"))
+          # Platform review includes a full central snapshot; application limit is unchanged.
+          max_context_size = 125000
+          print(f"Guardrails review context: {context_size} bytes (limit: {max_context_size}).")
+          if context_size > max_context_size:
               raise SystemExit("Review blocked: oversized review context.")
           Path("guardrails-review-context.json").write_text(serialized_context, encoding="utf-8")
           print("Guardrails snapshot prepared.")
