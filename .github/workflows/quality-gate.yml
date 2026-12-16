@@ -340,6 +340,7 @@ jobs:
         id: ai-review
         env:
           GUARDRAILS_JOB_SUMMARY: "1"
+          GH_TOKEN: ${{ github.token }}
           ANTHROPIC_FEDERATION_RULE_ID: fdrl_01MXMh4HgLwWHxHfoLJKBeDU
           ANTHROPIC_ORGANIZATION_ID: 4aee06bf-a6fd-4514-851a-9867c7f0c726
           ANTHROPIC_SERVICE_ACCOUNT_ID: svac_01KVgVTw62Fn1tqBGL9mJxqJ
