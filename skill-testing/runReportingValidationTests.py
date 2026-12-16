@@ -1,6 +1,7 @@
 """Deterministic reporting boundary tests; no network calls or real secrets."""
 import ast
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -20,10 +21,11 @@ ENGINE = ROOT / "scripts/security_review.py"
 # actual pure validation functions, rather than executing the CLI on import.
 tree = ast.parse(ENGINE.read_text(encoding="utf-8"))
 names = {"build_location_evidence", "validated_location", "validate_review", "reporting_eligibility", "parse_strict_json",
-         "reject_duplicate_keys", "reject_json_constant"}
-namespace = {"re": re, "sys": sys, "os": os, "json": json, "subprocess": subprocess}
+         "reject_duplicate_keys", "reject_json_constant", "report_location", "render_detailed_findings"}
+namespace = {"re": re, "sys": sys, "os": os, "json": json, "subprocess": subprocess, "hashlib": hashlib}
 exec(compile(ast.Module(body=[node for node in tree.body
-                             if isinstance(node, ast.FunctionDef) and node.name in names],
+                             if (isinstance(node, ast.FunctionDef) and node.name in names)
+                             or (isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id == "REPORT_GUIDANCE" for target in node.targets))],
                         type_ignores=[]), str(ENGINE), "exec"), namespace)
 index = namespace["build_location_evidence"]
 location = namespace["validated_location"]
@@ -132,7 +134,9 @@ class ReportingTests(unittest.TestCase):
             validate({"status": "PASS", "findings": [finding()], "explanation": "Synthetic"},
                      {"SEC-001": "SECRET_EXPOSURE"}, {"HIGH"})
 
-    def run_mocked_cli(self, grouped, approved=False):
+    def run_mocked_cli(self, grouped, approved=False, visibility="private",
+                       api_error=None, path=PATH, valid_location=True,
+                       same_repository=True, clean=False):
         # Exercise real CLI, including manifest, output schema and summary.
         # All HTTP calls are intercepted; no token or real code is transmitted.
         with tempfile.TemporaryDirectory() as tmp:
@@ -149,11 +153,13 @@ class ReportingTests(unittest.TestCase):
                 (root / "policies/reporting-policy.json").write_text(json.dumps({
                     "schema_version": 1, "approved_private_repositories": {"ExampleOrg/example-repo": 123}}))
             diff, context, summary, result = (root / n for n in ("diff", "context", "summary", "result"))
-            diff.write_text(DIFF)
-            context.write_text(json.dumps({"control_context": {}}))
-            fail = {"status": "FAIL", "findings": [finding()], "explanation": SENTINELS[0]}
+            diff.write_text(DIFF.replace(PATH, path))
+            context.write_text(json.dumps({"control_context": {}, "pull_request_revision": {
+                "base_sha": "a" * 40, "head_sha": "b" * 40,
+                "head_repository": "ExampleOrg/example-repo" if same_repository else "OtherOrg/other-repo"}}))
+            fail = {"status": "FAIL", "findings": [finding(path, 1, 2 if valid_location else 99)], "explanation": SENTINELS[0]}
             passed = {"status": "PASS", "findings": [], "explanation": SENTINELS[1]}
-            queue = [fail, passed, passed, passed]
+            queue = [passed if clean else fail, passed, passed, passed]
 
             def fake_http(request, **kwargs):
                 url = request.full_url
@@ -178,22 +184,43 @@ class ReportingTests(unittest.TestCase):
                 env.update(GITHUB_REPOSITORY="ExampleOrg/example-repo", GITHUB_REPOSITORY_ID="123",
                            GITHUB_SERVER_URL="https://github.com", GH_TOKEN="synthetic-token")
             output = io.StringIO()
-            repo_data = {"id": 123, "full_name": "ExampleOrg/example-repo", "visibility": "private", "private": True}
+            repo_data = {"id": 123, "full_name": "ExampleOrg/example-repo", "visibility": visibility, "private": visibility == "private"}
             with patch.dict(os.environ, env, clear=True), patch("urllib.request.urlopen", fake_http), \
-                    patch("subprocess.check_output", return_value=json.dumps(repo_data)) as api, \
+                    patch("subprocess.check_output", return_value=json.dumps(repo_data), side_effect=api_error) as api, \
                     patch.object(sys, "argv", [str(ENGINE), str(diff), str(root), str(context), "application", str(result)]), \
-                    contextlib.redirect_stdout(output), contextlib.redirect_stderr(output), self.assertRaises(SystemExit):
+                    contextlib.redirect_stdout(output), contextlib.redirect_stderr(output), self.assertRaises(SystemExit) as exit_result:
                 runpy.run_path(str(ENGINE), run_name="__main__")
+            detailed = approved and visibility == "private" and api_error is None
+            expected = "DETAILED" if detailed else "STANDARD"
             self.assertEqual(api.call_count, int(approved))
-            self.assertIn("Reporting eligibility: " + ("DETAILED" if approved else "STANDARD"), output.getvalue())
+            self.assertIn("Reporting eligibility: " + expected, output.getvalue())
+            self.assertIn("Reporting level: " + expected, output.getvalue())
+            self.assertEqual(exit_result.exception.code, 0 if clean else "Central Quality Gate: FAIL")
             report = json.loads(result.read_text())
-            self.assertEqual(report["status"], "FAIL")
+            self.assertEqual(report["status"], "PASS" if clean else "FAIL")
             self.assertEqual(report["skills"]["security-review"]["findings"],
-                             [{"rule_id": "SEC-001", "severity": "HIGH", "category": "SECRET_EXPOSURE"}])
-            published = output.getvalue() + summary.read_text() + result.read_text()
-            self.assertIn("Central Quality Gate: FAIL", summary.read_text())
-            for marker in [PATH, *SENTINELS]:
+                             [] if clean else [{"rule_id": "SEC-001", "severity": "HIGH", "category": "SECRET_EXPOSURE"}])
+            rendered = summary.read_text()
+            published = output.getvalue() + rendered + result.read_text()
+            self.assertIn("Central Quality Gate: " + ("PASS" if clean else "FAIL"), rendered)
+            for marker in [path, *SENTINELS]:
                 self.assertNotIn(marker, published)
+            if detailed:
+                self.assertIn("### Detailed findings", rendered)
+                if not clean:
+                    self.assertIn("**Rule description:** Exposure of secrets or credentials.", rendered)
+                    self.assertIn("**Suggested remediation:** Remove hardcoded credentials or keys", rendered)
+                    self.assertIn("**Risk:** Exposed credentials", rendered)
+                    if valid_location and same_repository:
+                        self.assertIn("#diff-" + hashlib.sha256(path.encode()).hexdigest() + "R1-R2", rendered)
+                        self.assertIn("/compare/" + "a" * 40 + "..." + "b" * 40, rendered)
+                    else:
+                        self.assertIn("No publishable location available", rendered)
+                self.assertNotIn("**Suggested remediation:**", output.getvalue() + result.read_text())
+            else:
+                self.assertNotIn("### Detailed findings", rendered)
+                self.assertIn("Public-safe metadata only", rendered)
+                self.assertNotIn("#diff-", rendered)
 
     def test_individual_cli(self):
         self.run_mocked_cli(False)
@@ -201,8 +228,60 @@ class ReportingTests(unittest.TestCase):
     def test_grouped_cli(self):
         self.run_mocked_cli(True)
 
-    def test_eligible_private_still_metadata_only(self):
+    def test_eligible_private_individual(self):
         self.run_mocked_cli(False, approved=True)
+
+    def test_eligible_private_grouped(self):
+        self.run_mocked_cli(True, approved=True)
+
+    def test_approved_public_still_metadata(self):
+        self.run_mocked_cli(False, approved=True, visibility="public")
+
+    def test_api_failure_still_metadata(self):
+        self.run_mocked_cli(False, approved=True, api_error=subprocess.TimeoutExpired("gh", 10))
+
+    def test_secret_like_filename_never_rendered(self):
+        self.run_mocked_cli(False, approved=True, path="src/SYNTHETIC_KEY_1234.py")
+
+    def test_invalid_location_keeps_guidance(self):
+        self.run_mocked_cli(False, approved=True, valid_location=False)
+
+    def test_cross_repository_location_omitted(self):
+        self.run_mocked_cli(False, approved=True, same_repository=False)
+
+    def test_private_pass(self):
+        self.run_mocked_cli(True, approved=True, clean=True)
+
+    def test_all_current_rules_have_approved_guidance(self):
+        rules = {r.get("id", r.get("rule_id")): r["description"]
+                 for path in (ROOT / "policies").glob("*-rules.json")
+                 for r in json.loads(path.read_text())["rules"]}
+        self.assertEqual(set(rules), set(namespace["REPORT_GUIDANCE"]))
+        for description in rules.values():
+            self.assertTrue(re.fullmatch(r"[A-Za-z0-9 ,.;:()/'-]{1,600}", description))
+
+    def test_unsafe_catalog_description_omitted(self):
+        item = {"rule_id": "SEC-001", "category": "SECRET_EXPOSURE", "severity": "HIGH", "location": None}
+        rendered = "\n".join(namespace["render_detailed_findings"](
+            {"security-review": [item]}, {"security-review": {"SEC-001": "<img src=x>"}}, {}, {}))
+        self.assertIn("SEC-001", rendered)
+        self.assertIn("Approved rule-level guidance is unavailable", rendered)
+        self.assertNotIn("<img", rendered)
+
+    def test_detailed_severity_order(self):
+        low = {"rule_id": "SEC-001", "category": "SECRET_EXPOSURE", "severity": "LOW", "location": None}
+        high = {"rule_id": "SEC-004", "category": "INJECTION", "severity": "HIGH", "location": None}
+        rendered = "\n".join(namespace["render_detailed_findings"](
+            {"security-review": [low, high]}, {"security-review": {"SEC-001": "Exposure of secrets.", "SEC-004": "Injection vulnerabilities."}}, {}, {}))
+        self.assertLess(rendered.index("#### SEC-004"), rendered.index("#### SEC-001"))
+
+    def test_caller_link_pinned(self):
+        context = {"pull_request_revision": {"base_sha": "a" * 40, "head_sha": "b" * 40,
+                   "head_repository": "ExampleOrg/example-repo"}, "application_workflow": "name: CI\non: pull_request\n"}
+        location = {"file_path": ".github/workflows/ci.yml", "line_start": 2, "line_end": None}
+        with patch.dict(os.environ, {"GITHUB_REPOSITORY": "ExampleOrg/example-repo"}, clear=True):
+            link = namespace["report_location"](location, {}, context)
+        self.assertIn("/blob/" + "b" * 40 + "/.github/workflows/ci.yml#L2", link)
 
 
 class ReportingPolicyTests(unittest.TestCase):
