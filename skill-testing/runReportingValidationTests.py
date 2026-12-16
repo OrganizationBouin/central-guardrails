@@ -9,6 +9,7 @@ import re
 import runpy
 import shutil
 import sys
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -18,8 +19,9 @@ ENGINE = ROOT / "scripts/security_review.py"
 # The engine is a CLI with top-level WIF initialization. Extract only the
 # actual pure validation functions, rather than executing the CLI on import.
 tree = ast.parse(ENGINE.read_text(encoding="utf-8"))
-names = {"build_location_evidence", "validated_location", "validate_review"}
-namespace = {"re": re, "sys": sys}
+names = {"build_location_evidence", "validated_location", "validate_review", "reporting_eligibility", "parse_strict_json",
+         "reject_duplicate_keys", "reject_json_constant"}
+namespace = {"re": re, "sys": sys, "os": os, "json": json, "subprocess": subprocess}
 exec(compile(ast.Module(body=[node for node in tree.body
                              if isinstance(node, ast.FunctionDef) and node.name in names],
                         type_ignores=[]), str(ENGINE), "exec"), namespace)
@@ -130,7 +132,7 @@ class ReportingTests(unittest.TestCase):
             validate({"status": "PASS", "findings": [finding()], "explanation": "Synthetic"},
                      {"SEC-001": "SECRET_EXPOSURE"}, {"HIGH"})
 
-    def run_mocked_cli(self, grouped):
+    def run_mocked_cli(self, grouped, approved=False):
         # Exercise real CLI, including manifest, output schema and summary.
         # All HTTP calls are intercepted; no token or real code is transmitted.
         with tempfile.TemporaryDirectory() as tmp:
@@ -143,6 +145,9 @@ class ReportingTests(unittest.TestCase):
                 for entry in manifest["skills"]:
                     entry["execution_group"] = "test-group"
             manifest_path.write_text(json.dumps(manifest))
+            if approved:
+                (root / "policies/reporting-policy.json").write_text(json.dumps({
+                    "schema_version": 1, "approved_private_repositories": {"ExampleOrg/example-repo": 123}}))
             diff, context, summary, result = (root / n for n in ("diff", "context", "summary", "result"))
             diff.write_text(DIFF)
             context.write_text(json.dumps({"control_context": {}}))
@@ -169,11 +174,18 @@ class ReportingTests(unittest.TestCase):
                    "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "synthetic-request"}
             for field in ("FEDERATION_RULE_ID", "ORGANIZATION_ID", "SERVICE_ACCOUNT_ID", "WORKSPACE_ID"):
                 env["ANTHROPIC_" + field] = "synthetic"
+            if approved:
+                env.update(GITHUB_REPOSITORY="ExampleOrg/example-repo", GITHUB_REPOSITORY_ID="123",
+                           GITHUB_SERVER_URL="https://github.com", GH_TOKEN="synthetic-token")
             output = io.StringIO()
-            with patch.dict(os.environ, env), patch("urllib.request.urlopen", fake_http), \
+            repo_data = {"id": 123, "full_name": "ExampleOrg/example-repo", "visibility": "private", "private": True}
+            with patch.dict(os.environ, env, clear=True), patch("urllib.request.urlopen", fake_http), \
+                    patch("subprocess.check_output", return_value=json.dumps(repo_data)) as api, \
                     patch.object(sys, "argv", [str(ENGINE), str(diff), str(root), str(context), "application", str(result)]), \
                     contextlib.redirect_stdout(output), contextlib.redirect_stderr(output), self.assertRaises(SystemExit):
                 runpy.run_path(str(ENGINE), run_name="__main__")
+            self.assertEqual(api.call_count, int(approved))
+            self.assertIn("Reporting eligibility: " + ("DETAILED" if approved else "STANDARD"), output.getvalue())
             report = json.loads(result.read_text())
             self.assertEqual(report["status"], "FAIL")
             self.assertEqual(report["skills"]["security-review"]["findings"],
@@ -188,6 +200,89 @@ class ReportingTests(unittest.TestCase):
 
     def test_grouped_cli(self):
         self.run_mocked_cli(True)
+
+    def test_eligible_private_still_metadata_only(self):
+        self.run_mocked_cli(False, approved=True)
+
+
+class ReportingPolicyTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve()
+        self.path = self.root / "policies/reporting-policy.json"
+        self.path.parent.mkdir()
+        self.repo = "ExampleOrg/example-repo"
+        self.env = {"GITHUB_REPOSITORY": self.repo, "GITHUB_REPOSITORY_ID": "123",
+                    "GITHUB_SERVER_URL": "https://github.com", "GH_TOKEN": "synthetic-token"}
+        self.data = {"id": 123, "full_name": self.repo, "visibility": "private", "private": True}
+        self.write_policy({self.repo: 123})
+
+    def write_policy(self, approved):
+        self.path.write_text(json.dumps({"schema_version": 1, "approved_private_repositories": approved}))
+
+    def eligibility(self, expected, called, data=None, env=None, error=None):
+        with patch.dict(os.environ, self.env if env is None else env, clear=True), \
+                patch("subprocess.check_output", return_value=json.dumps(self.data if data is None else data), side_effect=error) as api:
+            self.assertEqual(namespace["reporting_eligibility"](self.root), expected)
+            self.assertEqual(api.call_count, int(called))
+            if called:
+                self.assertEqual(api.call_args.args[0], ["gh", "api", "--hostname", "github.com", f"repos/{self.repo}"])
+
+    def test_approved_private(self):
+        self.eligibility("DETAILED", True)
+
+    def test_approved_public(self):
+        self.eligibility("STANDARD", True, {**self.data, "visibility": "public", "private": False})
+
+    def test_internal_is_not_private(self):
+        self.eligibility("STANDARD", True, {**self.data, "visibility": "internal"})
+
+    def test_unknown_visibility(self):
+        self.eligibility("STANDARD", True, {k: v for k, v in self.data.items() if k != "visibility"})
+
+    def test_inconsistent_visibility(self):
+        self.eligibility("STANDARD", True, {**self.data, "private": False})
+
+    def test_api_id_mismatch(self):
+        self.eligibility("STANDARD", True, {**self.data, "id": 999})
+
+    def test_api_name_mismatch(self):
+        self.eligibility("STANDARD", True, {**self.data, "full_name": "OtherOrg/example-repo"})
+
+    def test_no_approval(self):
+        self.write_policy({})
+        self.eligibility("STANDARD", False, env={**self.env, "GUARDRAILS_REPORTING_LEVEL": "DETAILED"})
+
+    def test_policy_id_mismatch(self):
+        self.write_policy({self.repo: 999})
+        self.eligibility("STANDARD", False)
+
+    def test_missing_policy(self):
+        self.path.unlink()
+        self.eligibility("STANDARD", False)
+
+    def test_invalid_policy(self):
+        for invalid in ('{', '{"schema_version":1,"schema_version":1,"approved_private_repositories":{}}',
+                        '{"schema_version":true,"approved_private_repositories":{}}'):
+            with self.subTest(invalid=invalid):
+                self.path.write_text(invalid)
+                self.eligibility("STANDARD", False)
+        self.write_policy({self.repo: True})
+        self.eligibility("STANDARD", False)
+
+    def test_missing_runtime_identity(self):
+        self.eligibility("STANDARD", False, env={k: v for k, v in self.env.items() if k != "GITHUB_REPOSITORY_ID"})
+
+    def test_missing_token(self):
+        self.eligibility("STANDARD", False, env={k: v for k, v in self.env.items() if k != "GH_TOKEN"})
+
+    def test_api_failure(self):
+        self.eligibility("STANDARD", True, error=subprocess.CalledProcessError(1, "gh"))
+        self.eligibility("STANDARD", True, error=subprocess.TimeoutExpired("gh", 10))
+
+    def test_unknown_host(self):
+        self.eligibility("STANDARD", False, env={**self.env, "GITHUB_SERVER_URL": "https://example.invalid"})
 
 
 if __name__ == "__main__":
