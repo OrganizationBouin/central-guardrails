@@ -1,6 +1,6 @@
 {
   "schema_version": 3,
-  "policy_version": "1.4.0",
+  "policy_version": "1.5.0",
   "skills": [
     {
       "name": "security-review",
@@ -17,6 +17,14 @@
       "enabled": true,
       "mandatory": true,
       "execution_group": "code-quality-review"
+    },
+    {
+      "name": "architecture-review",
+      "path": "skills/architecture-review/SKILL.md",
+      "rule_catalog": "policies/architecture-rules.json",
+      "enabled": true,
+      "mandatory": true,
+      "execution_group": "architecture-review"
     }
   ]
 }
