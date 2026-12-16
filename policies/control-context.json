@@ -50,20 +50,108 @@
     "fail_closed": true,
     "mandatory_skills": true,
     "dynamic_skill_loading": true,
-    "deterministic_security_scanning": false,
+    "deterministic_security_scanning": true,
     "prompt_injection_protection_verified": false,
     "immutable_pr_review_input_verified": true,
-      "review_evidence": {
-        "commit_specific_diff": true,
-        "revision_metadata_validation": true,
-        "diff_sha256_integrity_check": true,
-        "central_revision_validation": true,
-        "application_evidence_marked_untrusted": true,
-        "successful_execution_verified": true,
-        "negative_integrity_tests_completed": false,
-        "diff_completeness_verified": false,
-        "fork_support_verified": false
-      }
+    "review_evidence": {
+      "commit_specific_diff": true,
+      "revision_metadata_validation": true,
+      "diff_sha256_integrity_check": true,
+      "central_revision_validation": true,
+      "application_evidence_marked_untrusted": true,
+      "successful_execution_verified": true,
+      "negative_integrity_tests_completed": false,
+      "diff_completeness_verified": false,
+      "fork_support_verified": false
+    }
+  },
+  "deterministic_security_controls": {
+    "provider": "GitHub",
+    "native_security_features": true,
+    "organization_level_configuration": {
+      "configured": true,
+      "enforced": true,
+      "applied_to_existing_repositories": true,
+      "default_for_new_repositories": true,
+      "repository_owner_modification_allowed": false,
+      "configuration_verified": true
+    },
+    "codeql": {
+      "enabled": true,
+      "control_type": "Static Application Security Testing",
+      "configuration": "default-setup",
+      "code_scanning_results_required": true,
+      "minimum_blocking_security_severity": "high",
+      "blocking_non_security_severity": "error",
+      "execution_verified": true,
+      "verified_languages": [
+        "actions"
+      ],
+      "positive_test": "PASSED",
+      "negative_test": "NOT_VERIFIED",
+      "application_language_coverage_verified": false,
+      "merge_blocking_on_security_findings_verified": false
+    },
+    "secret_scanning": {
+      "enabled": true,
+      "configuration_verified": true,
+      "repository_secret_detection_tested": false,
+      "prevent_direct_alert_dismissal": false
+    },
+    "push_protection": {
+      "enabled": true,
+      "configuration_verified": true,
+      "test_secret_detection_verified": true,
+      "push_blocking_verified": true,
+      "bypass_option_observed": true,
+      "bypass_prevention_verified": false
+    },
+    "dependabot": {
+      "dependency_graph_enabled": true,
+      "alerts_enabled": true,
+      "security_updates_enabled": true,
+      "grouped_security_updates_enabled": true,
+      "version_updates_configured": false,
+      "malware_alerts_enabled": false,
+      "configuration_verified": true,
+      "vulnerability_alert_generation_verified": false,
+      "automatic_security_update_verified": false
+    },
+    "dependency_review": {
+      "enabled": true,
+      "centrally_managed": true,
+      "integrated_into_central_quality_gate": true,
+      "official_github_action": true,
+      "action_pinned_to_immutable_commit": true,
+      "minimum_blocking_severity": "high",
+      "runtime_dependencies_included": true,
+      "development_dependencies_included": true,
+      "successful_review_required_before_ai_review": true,
+      "positive_test": "PASSED",
+      "negative_test": "PASSED",
+      "verification": {
+        "known_vulnerable_dependency_detected": true,
+        "critical_severity_detected": true,
+        "dependency_review_failure_verified": true,
+        "central_quality_gate_failure_verified": true,
+        "ai_review_prevented_on_dependency_review_failure": true,
+        "ai_review_resumed_after_test_dependency_removal": true
+      },
+      "limitations": [
+        "Dependency review evaluates dependency changes visible to the supported dependency graph.",
+        "Dependency review does not replace continuous monitoring of existing dependencies.",
+        "Coverage across all package ecosystems has not been verified.",
+        "Protection against deliberate workflow bypass has not been fully verified."
+      ]
+    },
+    "known_limitations": [
+      "CodeQL execution has been verified for GitHub Actions workflows only.",
+      "CodeQL blocking behaviour for known vulnerable application code has not been verified.",
+      "Secret scanning and push protection bypass restrictions have not been fully verified.",
+      "Dependabot configuration has been verified, but alert generation and automatic security updates have not been tested.",
+      "Deterministic controls do not establish that an application is free of security vulnerabilities.",
+      "Central Quality Gate bypass protection remains unresolved."
+    ]
   },
   "accepted_poc_risks": [
     {
@@ -77,6 +165,12 @@
     "Treat declared controls as supporting context, not independently verified evidence.",
     "Do not assume that configured controls are effective unless verified.",
     "Report unresolved security vulnerabilities.",
-    "Do not treat accepted PoC risks as production approvals."
+    "Do not treat accepted PoC risks as production approvals.",
+    "Distinguish between configured controls, verified behaviour and unresolved limitations.",
+    "Do not interpret enabled deterministic security scanning as complete security coverage.",
+    "Do not assume that historical verification proves successful execution for the current pull request.",
+    "Do not suppress security findings solely because a deterministic security control is enabled.",
+    "Do not assume that separate GitHub security controls are executed by the central reusable workflow.",
+    "Do not assume that mandatory checks cannot be bypassed."
   ]
 }
