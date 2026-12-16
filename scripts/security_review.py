@@ -238,9 +238,14 @@ def build_review_schema(rule_map, allowed_severities):
                         "rule_id": {"type": "string", "enum": sorted(rule_map)},
                         "severity": {"type": "string", "enum": sorted(allowed_severities)},
                         "description": {"type": "string"},
-                        "recommendation": {"type": "string"}
+                        "recommendation": {"type": "string"},
+                        "risk": {"type": "string"},
+                        "file_path": {"type": ["string", "null"]},
+                        "line_start": {"type": ["integer", "null"]},
+                        "line_end": {"type": ["integer", "null"]}
                     },
-                    "required": ["rule_id", "severity", "description", "recommendation"],
+                    "required": ["rule_id", "severity", "description", "recommendation",
+                                 "risk", "file_path", "line_start", "line_end"],
                     "additionalProperties": False
                 }
             },
@@ -306,7 +311,11 @@ def validate_review(review, rule_map, allowed_severities):
             "rule_id",
             "severity",
             "description",
-            "recommendation"
+            "recommendation",
+            "risk",
+            "file_path",
+            "line_start",
+            "line_end"
         }
 
         if set(finding.keys()) != expected_finding_fields:
@@ -316,6 +325,10 @@ def validate_review(review, rule_map, allowed_severities):
         severity = finding["severity"]
         description = finding["description"]
         recommendation = finding["recommendation"]
+        risk = finding["risk"]
+        file_path = finding["file_path"]
+        line_start = finding["line_start"]
+        line_end = finding["line_end"]
 
         if not isinstance(rule_id, str) or rule_id not in rule_map:
             sys.exit("Review blocked: rule not assigned to this skill.")
@@ -335,6 +348,23 @@ def validate_review(review, rule_map, allowed_severities):
         ):
             sys.exit("Review blocked: missing recommendation.")
 
+        if not isinstance(risk, str) or not risk.strip():
+            sys.exit("Review blocked: missing finding risk.")
+
+        if file_path is not None and (
+            not isinstance(file_path, str) or not file_path.strip()
+        ):
+            sys.exit("Review blocked: invalid finding file path.")
+
+        for line in (line_start, line_end):
+            if line is not None and (type(line) is not int or line < 1):
+                sys.exit("Review blocked: invalid finding line number.")
+        if (file_path is None and (line_start is not None or line_end is not None)
+            or line_end is not None and (line_start is None or line_end < line_start)):
+            sys.exit("Review blocked: inconsistent finding location.")
+
+        # Structural validation only: detailed fields are untrusted and are
+        # deliberately discarded until safe publication controls are implemented.
         validated_findings.append({
             "rule_id": rule_id,
             "severity": severity,
@@ -683,7 +713,13 @@ Review instructions:
 - Return exactly the required response and finding fields.
 - Never return PASS with a non-empty findings list.
 - Keep the explanation concise and decision-focused.
-- Keep descriptions and recommendations concise.
+- Keep descriptions, risks and recommendations concise and actionable.
+- For each finding, return risk separately from description and recommendation.
+- Use a repository-relative file_path only when supported by the supplied evidence.
+- Use 1-based line_start and line_end only when supported by the resulting code.
+- Use null for unknown or inapplicable locations; do not guess. If only one line
+  is known, line_end may be null. Lines require a file_path; line_end requires line_start.
+- Never quote source code, credentials, tokens or other sensitive values in any field.
 - Avoid repeating the same finding within a skill.
 - Report all distinct material violations within each skill’s scope.
 - Do not omit findings to reduce response length.
