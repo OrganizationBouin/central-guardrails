@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "catalog_version": "1.0.0",
+  "allowed_severities": [
+    "CRITICAL",
+    "HIGH",
+    "MEDIUM",
+    "LOW"
+  ],
+  "rules": [
+    {
+      "rule_id": "TR-001",
+      "category": "BEHAVIORAL_COVERAGE",
+      "description": "Material gaps in testing changed behavior when the relevant test scope and gap are evidenced."
+    },
+    {
+      "rule_id": "TR-002",
+      "category": "INEFFECTIVE_ASSERTIONS",
+      "description": "Assertions that cannot detect incorrect behavior or verify an unrelated value."
+    },
+    {
+      "rule_id": "TR-003",
+      "category": "BOUNDARY_AND_FAILURE_CASES",
+      "description": "Material missing boundary or failure scenarios when requirements and relevant test scope are evidenced."
+    },
+    {
+      "rule_id": "TR-004",
+      "category": "TEST_RELIABILITY",
+      "description": "Demonstrable nondeterminism, unsafe shared state or external dependencies that materially undermine test reliability."
+    },
+    {
+      "rule_id": "TR-005",
+      "category": "DISABLED_OR_BYPASSED_TESTS",
+      "description": "Changes that disable, bypass or undermine relevant test execution or reporting without evidenced justification."
+    },
+    {
+      "rule_id": "TR-999",
+      "category": "OTHER_TESTING_RISK",
+      "description": "Other concrete material testing risks not covered by another testing rule."
+    }
+  ]
+}
