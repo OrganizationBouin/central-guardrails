@@ -48,6 +48,7 @@ jobs:
             "policies/application-manifest.json"
             "policies/guardrails-manifest.json"
             "policies/control-context.json"
+            "policies/reporting-policy.json"
             "policies/security-rules.json"
             "skills/security-review/SKILL.md"
             "skills/guardrails-review/SKILL.md"
@@ -246,6 +247,7 @@ jobs:
               "policies/application-manifest.json": 3,
               "policies/guardrails-manifest.json": 3,
               "policies/control-context.json": 1,
+              "policies/reporting-policy.json": 1,
               "policies/security-rules.json": 1
           }
           for filename, schema in policies.items():
@@ -356,6 +358,7 @@ jobs:
               "policies/application-manifest.json",
               "policies/guardrails-manifest.json",
               "policies/control-context.json",
+              "policies/reporting-policy.json",
               "policies/security-rules.json",
               "skills/security-review/SKILL.md",
               "skills/guardrails-review/SKILL.md"
@@ -405,10 +408,10 @@ jobs:
               "control_context": json.loads(snapshot["policies/control-context.json"]),
               "guardrails_snapshot": snapshot
           }
-          serialized_context = json.dumps(context)
+          serialized_context = json.dumps(context, separators=(",", ":"), ensure_ascii=False)
           context_size = len(serialized_context.encode("utf-8"))
           # Platform review includes a full central snapshot; application limit is unchanged.
-          max_context_size = 125000
+          max_context_size = 150000
           print(f"Guardrails review context: {context_size} bytes (limit: {max_context_size}).")
           if context_size > max_context_size:
               raise SystemExit("Review blocked: oversized review context.")
@@ -422,6 +425,7 @@ jobs:
         id: ai-review
         env:
           GUARDRAILS_JOB_SUMMARY: "1"
+          GH_TOKEN: ${{ github.token }}
           ANTHROPIC_FEDERATION_RULE_ID: fdrl_013cx4BWKTu1wtptAem2n3gs
           ANTHROPIC_ORGANIZATION_ID: 4aee06bf-a6fd-4514-851a-9867c7f0c726
           ANTHROPIC_SERVICE_ACCOUNT_ID: svac_01SAXU2qSR8bUVy63DiGQhzp
