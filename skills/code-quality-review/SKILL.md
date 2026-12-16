@@ -133,12 +133,7 @@ Return a structured JSON result containing exactly:
 - findings
 - explanation
 
-Each finding must contain exactly:
-
-- rule_id
-- severity
-- description
-- recommendation
+Each finding must follow the exact finding schema supplied by the central control engine, including risk and nullable source location.
 
 Use only rule identifiers and severity levels from the assigned code quality rule catalog.
 
