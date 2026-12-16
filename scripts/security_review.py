@@ -496,7 +496,12 @@ except Exception:
 if not diff.strip() or len(diff.encode("utf-8")) > 50000:
     sys.exit("Review blocked: empty or oversized diff.")
 
-if not context.strip() or len(context.encode("utf-8")) > 100000:
+# The platform review includes the full central snapshot.
+# Keep the smaller application limit and validate before deduplication.
+max_context_size = 125000 if review_mode == "guardrails" else 100000
+context_size = len(context.encode("utf-8"))
+print(f"Review context: {context_size} bytes (limit: {max_context_size}).", flush=True)
+if not context.strip() or context_size > max_context_size:
     sys.exit("Review blocked: missing or oversized context.")
 
 try:
