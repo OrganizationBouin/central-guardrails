@@ -2,6 +2,7 @@ import json
 import os
 import sys
 import re
+import subprocess
 import urllib.request
 import urllib.error
 import urllib.parse
@@ -122,6 +123,36 @@ def parse_strict_json(text):
         object_pairs_hook=reject_duplicate_keys,
         parse_constant=reject_json_constant
     )
+
+
+def reporting_eligibility(root):
+    # Only central policy and GitHub runtime metadata may authorize details.
+    try:
+        repo, rid = os.environ["GITHUB_REPOSITORY"], int(os.environ["GITHUB_REPOSITORY_ID"])
+        path = root / "policies/reporting-policy.json"
+        if path.is_symlink() or not path.resolve().is_relative_to(root):
+            return "STANDARD"
+        policy = parse_strict_json(path.read_text(encoding="utf-8"))
+        approved = policy["approved_private_repositories"]
+        if (set(policy) != {"schema_version", "approved_private_repositories"}
+                or type(policy["schema_version"]) is not int or policy["schema_version"] != 1
+                or not isinstance(approved, dict)
+                or not all(re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", k)
+                           and type(v) is int and v > 0 for k, v in approved.items())
+                or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo)
+                or any(p in (".", "..") for p in repo.split("/"))
+                or approved.get(repo) != rid or not os.environ.get("GH_TOKEN")
+                or os.environ.get("GITHUB_SERVER_URL") != "https://github.com"):
+            return "STANDARD"
+        data = parse_strict_json(subprocess.check_output(
+            ["gh", "api", "--hostname", "github.com", f"repos/{repo}"],
+            text=True, stderr=subprocess.DEVNULL, timeout=10))
+        if (type(data["id"]) is int and data["id"] == rid and data["full_name"] == repo
+                and data["visibility"] == "private" and data["private"] is True):
+            return "DETAILED"
+    except Exception:
+        pass
+    return "STANDARD"
 
 
 def load_json_file(path, label):
@@ -623,7 +654,7 @@ if not diff.strip() or len(diff.encode("utf-8")) > 50000:
 
 # The platform review includes the full central snapshot.
 # Keep the smaller application limit and validate before deduplication.
-max_context_size = 125000 if review_mode == "guardrails" else 100000
+max_context_size = 150000 if review_mode == "guardrails" else 100000
 context_size = len(context.encode("utf-8"))
 print(f"Review context: {context_size} bytes (limit: {max_context_size}).", flush=True)
 if not context.strip() or context_size > max_context_size:
@@ -659,6 +690,7 @@ if review_mode == "guardrails":
         "policies/application-manifest.json",
         "policies/guardrails-manifest.json",
         "policies/control-context.json",
+        "policies/reporting-policy.json",
         "policies/security-rules.json",
         "skills/security-review/SKILL.md",
         "skills/guardrails-review/SKILL.md"
@@ -994,6 +1026,7 @@ if result_path is not None:
         sys.exit("Review blocked: unable to write structured results.")
 
 if summary_enabled:
+    print("Reporting eligibility:", reporting_eligibility(policy_root))
     # Publish only metadata already validated by the engine. Never use model
     # descriptions, recommendations, explanations, paths, code or raw responses.
     verdict = "FAIL" if failed_skills else "PASS"
