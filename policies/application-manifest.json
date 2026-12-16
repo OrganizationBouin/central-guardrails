@@ -1,6 +1,6 @@
 {
   "schema_version": 3,
-  "policy_version": "1.5.0",
+  "policy_version": "1.6.0",
   "skills": [
     {
       "name": "security-review",
@@ -25,6 +25,14 @@
       "enabled": true,
       "mandatory": true,
       "execution_group": "architecture-review"
+    },
+    {
+      "name": "test-review",
+      "path": "skills/test-review/SKILL.md",
+      "rule_catalog": "policies/test-rules.json",
+      "enabled": true,
+      "mandatory": true,
+      "execution_group": "test-review"
     }
   ]
 }
