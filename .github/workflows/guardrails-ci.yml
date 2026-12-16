@@ -419,7 +419,9 @@ jobs:
           PY
 
       - name: AI guardrails review
+        id: ai-review
         env:
+          GUARDRAILS_JOB_SUMMARY: "1"
           ANTHROPIC_FEDERATION_RULE_ID: fdrl_013cx4BWKTu1wtptAem2n3gs
           ANTHROPIC_ORGANIZATION_ID: 4aee06bf-a6fd-4514-851a-9867c7f0c726
           ANTHROPIC_SERVICE_ACCOUNT_ID: svac_01SAXU2qSR8bUVy63DiGQhzp
@@ -431,6 +433,11 @@ jobs:
             guardrails \
             guardrails-review-context.json \
             guardrails
+
+      - name: Summarize blocked review
+        if: ${{ failure() && steps.ai-review.outcome != 'success' && steps.ai-review.outcome != 'failure' }}
+        run: |
+          printf '## Guardrails Quality Gate: FAIL\n\nAI review was not started. See the failed preparation step.\n' >> "$GITHUB_STEP_SUMMARY"
 
   skill-regression-tests:
     needs: guardrails-validation
