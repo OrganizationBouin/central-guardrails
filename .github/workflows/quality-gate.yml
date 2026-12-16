@@ -66,10 +66,12 @@ jobs:
 
           if [[ "$DEPENDENCY_REVIEW_RESULT" != "success" ]]; then
             echo "Central Quality Gate: FAIL - dependency review did not pass."
+            printf '## Central Quality Gate: FAIL\n\nDependency Review did not pass. AI review was not run.\n' >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
 
           echo "Dependency review passed."
+          printf '## Dependency Review: PASS\n' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Validate pull request context
         env:
@@ -335,7 +337,9 @@ jobs:
           PY
 
       - name: AI security review
+        id: ai-review
         env:
+          GUARDRAILS_JOB_SUMMARY: "1"
           ANTHROPIC_FEDERATION_RULE_ID: fdrl_01MXMh4HgLwWHxHfoLJKBeDU
           ANTHROPIC_ORGANIZATION_ID: 4aee06bf-a6fd-4514-851a-9867c7f0c726
           ANTHROPIC_SERVICE_ACCOUNT_ID: svac_01KVgVTw62Fn1tqBGL9mJxqJ
@@ -348,3 +352,8 @@ jobs:
             central-guardrails \
             review-context.json \
             application
+
+      - name: Summarize blocked review
+        if: ${{ failure() && needs.dependency-review.result == 'success' && steps.ai-review.outcome != 'success' && steps.ai-review.outcome != 'failure' }}
+        run: |
+          printf '## Central Quality Gate: FAIL\n\nAI review was not started. See the failed preparation step.\n' >> "$GITHUB_STEP_SUMMARY"
