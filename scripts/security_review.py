@@ -1,4 +1,5 @@
 import json
+import hashlib
 import os
 import sys
 import re
@@ -153,6 +154,107 @@ def reporting_eligibility(root):
     except Exception:
         pass
     return "STANDARD"
+
+
+# Administrator-maintained, value-free guidance. Never interpolate model prose.
+# These are general rule-level remedies, not verified finding-specific advice.
+REPORT_GUIDANCE = {
+    "SEC-001": ("Exposed credentials may allow unauthorized access.", "Remove hardcoded credentials or keys, use approved secret storage, rotate exposed credentials and assess Git history."),
+    "SEC-002": ("Missing or weak authentication may permit impersonation.", "Require approved authentication and validate credentials or tokens on the server."),
+    "SEC-003": ("Insufficient authorization may permit access beyond intended privileges.", "Enforce server-side authorization for each protected operation and add negative access tests."),
+    "SEC-004": ("Untrusted input may alter commands or queries.", "Separate data from executable syntax using parameterized queries or safe APIs; test hostile input."),
+    "SEC-005": ("Invalid input may cause unintended behavior or compromise security.", "Validate type, format, length and allowed values at the trust boundary; reject invalid input."),
+    "SEC-006": ("Sensitive data may be disclosed or handled beyond its intended purpose.", "Minimize sensitive data, restrict access and apply approved storage and transmission protections."),
+    "SEC-007": ("Unsafe configuration may weaken security boundaries.", "Compare the setting with approved security defaults and remove unnecessary exposure or privileges."),
+    "SEC-008": ("Untrusted or vulnerable dependencies may compromise the build or application.", "Verify dependency provenance, use approved versions and immutable references where appropriate, and remediate vulnerable components."),
+    "SEC-009": ("Excessive privileges increase the impact of compromise.", "Reduce permissions to the minimum required for the operation and isolate privileged jobs."),
+    "SEC-010": ("Mandatory checks may fail to enforce the intended security boundary.", "Enforce mandatory controls independently of developer-controlled code and verify negative enforcement tests."),
+    "SEC-011": ("Untrusted content may influence AI-based decisions.", "Separate trusted instructions from untrusted evidence, validate outputs and retain independent enforcement."),
+    "SEC-012": ("Logs may expose confidential or personal information.", "Remove sensitive values from logs and use minimal, approved structured logging."),
+    "SEC-013": ("Incomplete or untrusted evidence may produce unreliable review decisions.", "Bind review evidence to verified revisions, validate provenance and reject incomplete or inconsistent inputs."),
+    "SEC-014": ("Missing controls may leave material risks undetected or unenforced.", "Identify the applicable required control, implement it and verify its effectiveness with positive and negative tests."),
+    "SEC-999": ("An additional security risk was reported.", "Inspect the reviewed change against approved security requirements and seek security review if the issue is unclear."),
+    "CQ-001": ("Unclear code increases the risk of misunderstanding and defects.", "Simplify the affected logic and use meaningful names and structure."),
+    "CQ-002": ("Unnecessary complexity increases maintenance and defect risk.", "Simplify control flow and separate responsibilities where appropriate; preserve behavior with tests."),
+    "CQ-003": ("Duplicated logic can diverge and require repeated fixes.", "Consolidate genuinely shared behavior without introducing unnecessary abstraction."),
+    "CQ-004": ("The affected design may be difficult to maintain or extend.", "Reduce unnecessary coupling and simplify the affected design while preserving intended behavior."),
+    "CQ-005": ("Incorrect error handling can cause unreliable behavior.", "Handle expected failures explicitly and verify that errors propagate or are recovered appropriately."),
+    "CQ-006": ("Obsolete or unreachable code may confuse maintenance.", "Verify whether the affected code is needed; remove it if unused and confirm behavior with tests."),
+    "CQ-007": ("Misleading names may cause incorrect assumptions.", "Use names that accurately describe the relevant responsibility or behavior."),
+    "CQ-008": ("Incorrect resource management may cause leaks or exhaustion.", "Ensure resources are released on success and failure; bound resource use where appropriate."),
+    "CQ-009": ("Incorrect logic may violate expected behavior.", "Trace the affected behavior against its requirements, correct the defect and add a regression test."),
+    "CQ-999": ("An additional material code quality risk was reported.", "Inspect the affected change and address the material quality issue using existing project conventions."),
+    "AR-001": ("Mixed responsibilities can increase coupling and impede independent change.", "Restore evidenced responsibility boundaries and move the affected behavior to the appropriate component."),
+    "AR-002": ("Circular dependencies can hinder independent testing and evolution.", "Break the dependency cycle using the existing architectural boundaries or a suitable shared contract."),
+    "AR-003": ("Incorrect dependency direction may undermine an established boundary.", "Restore the documented dependency direction and expose behavior through the approved boundary."),
+    "AR-004": ("Contract inconsistencies may break dependent components.", "Align producer and consumer contracts, preserve compatibility or coordinate the change, and add contract tests."),
+    "AR-005": ("Violation of an applicable constraint may undermine the intended architecture.", "Reconcile the affected change with the documented architecture constraint or obtain an approved decision."),
+    "AR-999": ("An additional material architecture risk was reported.", "Inspect the affected component against documented architecture requirements and clarify the design if necessary."),
+    "TR-001": ("Changed behavior may regress without effective tests.", "Add or update tests that exercise the affected behavior and its expected results."),
+    "TR-002": ("Ineffective assertions may pass despite incorrect behavior.", "Assert the actual result or observable effect against an independently defined expected outcome."),
+    "TR-003": ("Untested boundary or failure scenarios may conceal defects.", "Add relevant boundary and error cases based on the requirements and existing test scope."),
+    "TR-004": ("Unreliable tests may obscure genuine regressions.", "Isolate test state and dependencies and remove unnecessary timing or ordering assumptions."),
+    "TR-005": ("Disabled or bypassed tests may conceal regressions.", "Restore relevant test execution and failure reporting, or obtain an evidenced justification for the change."),
+    "TR-999": ("An additional material testing risk was reported.", "Inspect the affected test scope and improve its ability to detect incorrect behavior."),
+}
+
+
+def report_location(location, diff_evidence, context):
+    # A filename itself can contain a secret. For ordinary changed files,
+    # publish a GitHub comparison anchor, never the literal path or code.
+    # Only the fixed caller-workflow path is eligible for literal display.
+    if not location:
+        return None
+    revision = context.get("pull_request_revision")
+    repo = os.environ.get("GITHUB_REPOSITORY", "")
+    if (not isinstance(revision, dict)
+            or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo)
+            or any(part in (".", "..") for part in repo.split("/"))
+            or revision.get("head_repository") != repo
+            or not all(isinstance(revision.get(k), str) and re.fullmatch(r"[a-f0-9]{40}", revision[k])
+                       for k in ("base_sha", "head_sha"))):
+        return None
+    path, start, end = (location[k] for k in ("file_path", "line_start", "line_end"))
+    suffix = "" if start is None else f" (line {start}" + (f"-{end}" if end is not None and end != start else "") + ")"
+    base = f"https://github.com/{repo}"
+    # Full caller workflow evidence is pinned to the reviewed head revision.
+    if path == ".github/workflows/ci.yml" and isinstance(context.get("application_workflow"), str):
+        anchor = "" if start is None else f"#L{start}" + (f"-L{end}" if end is not None and end != start else "")
+        return f"[`.github/workflows/ci.yml`{suffix}]({base}/blob/{revision['head_sha']}/.github/workflows/ci.yml{anchor})"
+    # A snapshot-only location is not necessarily in the comparison.
+    if not validated_location(location, diff_evidence):
+        return None
+    digest = hashlib.sha256(path.encode("utf-8")).hexdigest()
+    anchor = f"#diff-{digest}" + (f"R{start}" if start is not None else "")
+    if start is not None and end is not None and end != start:
+        anchor += f"-R{end}"
+    return f"[Open reviewed change{suffix}]({base}/compare/{revision['base_sha']}...{revision['head_sha']}{anchor})"
+
+
+def render_detailed_findings(details, descriptions, diff_evidence, context):
+    # Locations and rule IDs were validated before this function is called.
+    # All prose is central guidance; no model descriptions or recommendations.
+    items = [(name, finding) for name, findings in details.items() for finding in findings]
+    rank = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}
+    items.sort(key=lambda item: rank[item[1]["severity"]])
+    lines = ["", "### Detailed findings", "",
+             "Rule-level guidance is centrally maintained; individual AI prose is not published. Locations identify reviewed evidence, not proof that a finding is correct.", ""]
+    if not items:
+        return lines + ["No validated findings were reported.", ""]
+    for name, finding in items:
+        rule = finding["rule_id"]
+        guidance = REPORT_GUIDANCE.get(rule)
+        description = descriptions.get(name, {}).get(rule)
+        lines.extend([f"#### {rule} - {finding['category']} ({finding['severity']})", "", f"Skill: `{name}`", ""])
+        location = report_location(finding["location"], diff_evidence, context)
+        lines.extend(["**Location:** " + (location or "No publishable location available. Inspect the reviewed changes."), ""])
+        # Accept plain central catalog descriptions only; missing or unusual
+        # descriptions fall back to metadata, never to model text.
+        if not guidance or not isinstance(description, str) or not re.fullmatch(r"[A-Za-z0-9 ,.;:()/'-]{1,600}", description):
+            lines.extend(["Approved rule-level guidance is unavailable. Consult the central rule catalog.", ""])
+            continue
+        lines.extend([f"**Rule description:** {description}", "", f"**Risk:** {guidance[0]}", "", f"**Suggested remediation:** {guidance[1]}", ""])
+    return lines
 
 
 def load_json_file(path, label):
@@ -987,8 +1089,8 @@ print("Active skills:", len(active_skills))
 
 failed_skills = []
 completed_results = {}
-# In-memory only. Do not serialize or render these candidates until the central
-# publication policy and approved text rendering have been implemented.
+# In-memory candidates: never serialize them to logs or result files.
+# Only the centrally authorized summary may render approved guidance and locations.
 completed_details = {}
 group_usage = []
 
@@ -1026,9 +1128,10 @@ if result_path is not None:
         sys.exit("Review blocked: unable to write structured results.")
 
 if summary_enabled:
-    print("Reporting eligibility:", reporting_eligibility(policy_root))
-    # Publish only metadata already validated by the engine. Never use model
-    # descriptions, recommendations, explanations, paths, code or raw responses.
+    eligibility = reporting_eligibility(policy_root)
+    print("Reporting eligibility:", eligibility)
+    # Publish only validated metadata and, when eligible, central guidance.
+    # Raw model prose, source code and arbitrary filenames are never rendered.
     verdict = "FAIL" if failed_skills else "PASS"
     lines = [f"## {gate_name}: {verdict}", "", f"Policy version: `{policy_version}`", "",
              "| Skill | Result | Findings |", "| --- | --- | ---: |"]
@@ -1037,15 +1140,30 @@ if summary_enabled:
     lines.extend(["", "### Findings", ""])
     if any(result["findings"] for result in completed_results.values()):
         lines.extend(["| Skill | Rule | Severity | Category |", "| --- | --- | --- | --- |"])
-        for name, result in completed_results.items():
-            for finding in result["findings"]:
-                lines.append(f"| `{name}` | `{finding['rule_id']}` | {finding['severity']} | `{finding['category']}` |")
+        ranked = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}
+        items = [(name, finding) for name, result in completed_results.items() for finding in result["findings"]]
+        for name, finding in sorted(items, key=lambda item: ranked[item[1]["severity"]]):
+            lines.append(f"| `{name}` | `{finding['rule_id']}` | {finding['severity']} | `{finding['category']}` |")
     else:
         lines.append("No validated findings were reported.")
     if any(result["status"] == "FAIL" and not result["findings"] for result in completed_results.values()):
         lines.extend(["", "At least one skill failed without a validated finding. This is not a PASS."])
-    lines.extend(["", "Public-safe metadata only. Finding details and source locations are not published.",
-                  "Consult the centrally managed rule catalogs for rule definitions.", ""])
+    if eligibility == "DETAILED":
+        try:
+            descriptions = {name: {rule.get("id", rule.get("rule_id")): rule["description"]
+                                   for rule in catalogs[path][0]["rules"]}
+                            for name, path in skill_catalog_paths.items()}
+            diff_evidence = build_location_evidence(diff, "application", {})
+            detailed = render_detailed_findings(completed_details, descriptions, diff_evidence, review_context)
+        except Exception:
+            # A presentation failure cannot remove findings or alter the gate.
+            eligibility = "STANDARD"
+        else:
+            lines.extend(detailed)
+    if eligibility == "STANDARD":
+        lines.extend(["", "Public-safe metadata only. Finding details and source locations are not published.",
+                      "Consult the centrally managed rule catalogs for rule definitions.", ""])
+    print("Reporting level:", eligibility)
     write_job_summary("\n".join(lines))
 
 if failed_skills:
