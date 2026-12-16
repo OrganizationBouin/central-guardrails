@@ -8,6 +8,16 @@ import urllib.parse
 from pathlib import Path
 
 
+def write_job_summary(markdown):
+    # Only the trusted AI review steps enable reporting; regression tests do not.
+    if os.environ.get("GUARDRAILS_JOB_SUMMARY") != "1":
+        return
+    try:
+        Path(os.environ["GITHUB_STEP_SUMMARY"]).write_text(markdown, encoding="utf-8")
+    except (KeyError, OSError):
+        sys.exit("Review blocked: unable to write job summary.")
+
+
 def get_anthropic_access_token():
     print("Requesting GitHub OIDC token...", flush=True)
 
@@ -357,6 +367,17 @@ mode_config = {
 
 if review_mode not in mode_config:
     sys.exit("Review blocked: unsupported review mode.")
+
+gate_name = (
+    "Central Quality Gate" if review_mode == "application"
+    else "Guardrails Quality Gate"
+)
+summary_enabled = os.environ.get("GUARDRAILS_JOB_SUMMARY") == "1"
+# This step-local fallback remains if validation, authentication or review fails.
+write_job_summary(
+    f"## {gate_name}: INCOMPLETE\n\n"
+    "No complete validated AI review is available. See the failed step in the logs.\n"
+)
 
 manifest_name, required_skill = mode_config[review_mode]
 
@@ -824,17 +845,13 @@ print("Execution groups:", len(execution_groups))
 for group, group_skills in execution_groups.items():
     failed, results, usage = run_review(group, group_skills)
     failed_skills.extend(failed)
-    if result_path is not None:
+    if result_path is not None or summary_enabled:
         completed_results.update({
             name: {"status": status, "findings": findings}
             for name, (status, findings) in results.items()
         })
+    if result_path is not None:
         group_usage.append({"execution_group": group, "token_usage": usage})
-
-gate_name = (
-    "Central Quality Gate" if review_mode == "application"
-    else "Guardrails Quality Gate"
-)
 
 # Emit only fully validated, sanitized results after every group completes.
 # Exclusive creation prevents overwriting existing files. A caller must use
@@ -854,6 +871,28 @@ if result_path is not None:
             output.write("\n")
     except OSError:
         sys.exit("Review blocked: unable to write structured results.")
+
+if summary_enabled:
+    # Publish only metadata already validated by the engine. Never use model
+    # descriptions, recommendations, explanations, paths, code or raw responses.
+    verdict = "FAIL" if failed_skills else "PASS"
+    lines = [f"## {gate_name}: {verdict}", "", f"Policy version: `{policy_version}`", "",
+             "| Skill | Result | Findings |", "| --- | --- | ---: |"]
+    for name, result in completed_results.items():
+        lines.append(f"| `{name}` | {result['status']} | {len(result['findings'])} |")
+    lines.extend(["", "### Findings", ""])
+    if any(result["findings"] for result in completed_results.values()):
+        lines.extend(["| Skill | Rule | Severity | Category |", "| --- | --- | --- | --- |"])
+        for name, result in completed_results.items():
+            for finding in result["findings"]:
+                lines.append(f"| `{name}` | `{finding['rule_id']}` | {finding['severity']} | `{finding['category']}` |")
+    else:
+        lines.append("No validated findings were reported.")
+    if any(result["status"] == "FAIL" and not result["findings"] for result in completed_results.values()):
+        lines.extend(["", "At least one skill failed without a validated finding. This is not a PASS."])
+    lines.extend(["", "Public-safe metadata only. Finding details and source locations are not published.",
+                  "Consult the centrally managed rule catalogs for rule definitions.", ""])
+    write_job_summary("\n".join(lines))
 
 if failed_skills:
     print("Failed skills:", ", ".join(failed_skills))
