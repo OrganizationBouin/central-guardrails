@@ -256,7 +256,79 @@ def build_review_schema(rule_map, allowed_severities):
     }
 
 
-def validate_review(review, rule_map, allowed_severities):
+def build_location_evidence(diff, mode, context):
+    # Only ordinary Git text diffs are supported. Ambiguous paths, renames,
+    # binary files and malformed hunks are omitted, never guessed or opened.
+    evidence, seen = {}, set()
+    for section in re.split(r"(?m)^diff --git ", diff)[1:]:
+        header, _, body = section.partition("\n")
+        match = re.fullmatch(r"a/([A-Za-z0-9_./-]{1,240}) b/\1", header)
+        if not match:
+            continue
+        path = match[1]
+        if any(part in ("", ".", "..") for part in path.split("/")):
+            continue
+        if path in seen:
+            evidence.pop(path, None)
+            continue
+        seen.add(path)
+        hunks = re.split(r"(?m)^(?=@@ )", body)
+        headers = hunks[0].split("\n")
+        pairs = [(a, b) for a, b in zip(headers, headers[1:])
+                 if a.startswith("--- ") or b.startswith("+++ ")]
+        if (pairs not in [[(f"--- a/{path}", f"+++ b/{path}")],
+                          [("--- /dev/null", f"+++ b/{path}")]]
+                or len(hunks) < 2):
+            continue
+        spans = []
+        for hunk in hunks[1:]:
+            heading, _, content = hunk.partition("\n")
+            m = re.fullmatch(r"@@ -([0-9]{1,9})(?:,([0-9]{1,9}))? "
+                             r"\+([0-9]{1,9})(?:,([0-9]{1,9}))? @@(?: .*)?", heading)
+            if not m:
+                break
+            old_start, old_count, start, count = (int(m[i] or "1") for i in range(1, 5))
+            lines = content.removesuffix("\n").split("\n")
+            lines = [line for line in lines if line != r"\ No newline at end of file"]
+            if (any(not line.startswith((" ", "+", "-")) for line in lines)
+                or sum(line.startswith((" ", "-")) for line in lines) != old_count
+                or sum(line.startswith((" ", "+")) for line in lines) != count
+                or (old_count and not old_start) or (count and not start)):
+                break
+            if count:
+                spans.append((start, start + count - 1))
+        else:
+            evidence[path] = spans
+
+    # The caller workflow and platform snapshot contain complete file contents
+    # for the supplied revision. No filesystem lookup of model paths is needed.
+    files = (context.get("guardrails_snapshot", {}) if mode == "guardrails"
+             else {".github/workflows/ci.yml": context.get("application_workflow")})
+    for path, content in files.items():
+        if (re.fullmatch(r"[A-Za-z0-9_./-]{1,240}", path)
+                and all(part not in ("", ".", "..") for part in path.split("/"))
+                and isinstance(content, str) and content):
+            evidence[path] = [(1, len(content.split("\n")) - int(content.endswith("\n")))]
+    return evidence
+
+
+def validated_location(finding, evidence):
+    path = finding["file_path"]
+    start, end = finding["line_start"], finding["line_end"]
+    if not evidence.get(path):
+        return None
+    if start is not None and not any(
+        first <= start <= (end if end is not None else start) <= last
+        for first, last in evidence[path]
+    ):
+        return None
+    # Evidence confirms the location exists, not that the finding is true.
+    # Paths remain untrusted data, never public-safe text.
+    return {"file_path": path, "line_start": start, "line_end": end}
+
+
+def validate_review(review, rule_map, allowed_severities,
+                    evidence=None, detail_candidates=None):
     if not isinstance(review, dict):
         sys.exit("Review blocked: invalid response structure.")
 
@@ -363,13 +435,15 @@ def validate_review(review, rule_map, allowed_severities):
             or line_end is not None and (line_start is None or line_end < line_start)):
             sys.exit("Review blocked: inconsistent finding location.")
 
-        # Structural validation only: detailed fields are untrusted and are
-        # deliberately discarded until safe publication controls are implemented.
-        validated_findings.append({
-            "rule_id": rule_id,
-            "severity": severity,
-            "category": rule_map[rule_id]
-        })
+        metadata = {"rule_id": rule_id, "severity": severity,
+                    "category": rule_map[rule_id]}
+        validated_findings.append(metadata)
+        if detail_candidates is not None:
+            # Never copy model prose into a report candidate. Arbitrary secrets
+            # and personal data cannot be reliably identified by pattern matching.
+            # Later rendering must use administrator-approved wording only.
+            detail_candidates.append({**metadata, "location": validated_location(
+                finding, evidence or {})})
 
     return status, validated_findings
 
@@ -599,6 +673,9 @@ if review_mode == "guardrails":
     ):
         sys.exit("Review blocked: invalid guardrails snapshot.")
 
+location_evidence = build_location_evidence(diff, review_mode, review_context)
+
+
 def build_review_input(review_mode, diff, review_context, group_skills, group_catalogs):
     # Deduplicate only identical evidence. Validate the full snapshot first.
     # Proposed policy or skill changes remain visible when they differ.
@@ -664,11 +741,12 @@ def build_group_schema(names):
     }
 
 
-def validate_group(review, names):
+def validate_group(review, names, evidence=None, detail_candidates=None):
     if not isinstance(review, dict) or set(review) != set(names):
         sys.exit("Review blocked: missing or unexpected skill results.")
     return {
-        name: validate_review(review[name], *rules_for(name))
+        name: validate_review(review[name], *rules_for(name), evidence,
+                              None if detail_candidates is None else detail_candidates[name])
         for name in names
     }
 
@@ -832,10 +910,13 @@ Skill-to-catalog assignments and central rule catalogs:
 
         review = parse_strict_json(text)
 
+        details = {name: [] for name in names}
         if grouped:
-            results = validate_group(review, names)
+            results = validate_group(review, names, location_evidence, details)
         else:
-            results = {names[0]: validate_review(review, *rules_for(names[0]))}
+            name = names[0]
+            results = {name: validate_review(review, *rules_for(name),
+                                             location_evidence, details[name])}
 
         failed = []
         for name in names:
@@ -853,7 +934,7 @@ Skill-to-catalog assignments and central rule catalogs:
             print(f"{name}: {'PASS' if passed else 'FAIL'}")
             if not passed:
                 failed.append(name)
-        return failed, results, safe_usage
+        return failed, results, safe_usage, details
 
     except urllib.error.HTTPError as error:
         sys.exit(f"Review failed: API HTTP {error.code}")
@@ -874,12 +955,16 @@ print("Active skills:", len(active_skills))
 
 failed_skills = []
 completed_results = {}
+# In-memory only. Do not serialize or render these candidates until the central
+# publication policy and approved text rendering have been implemented.
+completed_details = {}
 group_usage = []
 
 print("Execution groups:", len(execution_groups))
 # All enabled skills remain blocking, including non-mandatory skills.
 for group, group_skills in execution_groups.items():
-    failed, results, usage = run_review(group, group_skills)
+    failed, results, usage, details = run_review(group, group_skills)
+    completed_details.update(details)
     failed_skills.extend(failed)
     if result_path is not None or summary_enabled:
         completed_results.update({
