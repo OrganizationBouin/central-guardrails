@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "catalog_version": "1.0.0",
+  "allowed_severities": [
+    "CRITICAL",
+    "HIGH",
+    "MEDIUM",
+    "LOW"
+  ],
+  "rules": [
+    {
+      "rule_id": "AR-001",
+      "category": "RESPONSIBILITY_BOUNDARIES",
+      "description": "Material mixing of component responsibilities that prevents independent evolution or violates an evidenced boundary."
+    },
+    {
+      "rule_id": "AR-002",
+      "category": "DEPENDENCY_CYCLES",
+      "description": "New or worsened circular dependencies between components that materially hinder independent construction, testing or evolution."
+    },
+    {
+      "rule_id": "AR-003",
+      "category": "DEPENDENCY_DIRECTION",
+      "description": "Dependencies that violate an evidenced architectural boundary or direction, with a material consequence."
+    },
+    {
+      "rule_id": "AR-004",
+      "category": "COMPONENT_CONTRACTS",
+      "description": "Breaking or inconsistent component or integration contracts with a material architectural consequence."
+    },
+    {
+      "rule_id": "AR-005",
+      "category": "ARCHITECTURAL_CONSTRAINTS",
+      "description": "Material violation of an explicit, applicable architectural constraint supplied as evidence."
+    },
+    {
+      "rule_id": "AR-999",
+      "category": "OTHER_ARCHITECTURE_RISK",
+      "description": "Other concrete material architecture risks not covered by another architecture rule."
+    }
+  ]
+}
