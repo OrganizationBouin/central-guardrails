@@ -19,25 +19,41 @@
     "short_lived_access_tokens": true,
     "persistent_api_key_required": false,
     "legacy_api_key_removed": true,
+    "repository_scope": "organization",
+    "individual_repository_registration_required": false,
     "federation_constraints": {
       "repository_owner": "OrganizationBouin",
-      "repository": "OrganizationBouin/test-application",
+      "repository_owner_id": "365968944",
       "event_name": "pull_request",
       "job_workflow_ref": "OrganizationBouin/central-guardrails/.github/workflows/quality-gate.yml@refs/heads/main",
-      "repository_owner_id_constraint_configured": true
+      "repository_owner_id_constraint_configured": true,
+      "individual_repository_constraint_configured": false
     },
     "verification": {
       "authorized_workflow": "PASSED",
-      "unauthorized_workflow_same_repository": "REJECTED",
+      "repository_results": {
+        "OrganizationBouin/test-application": "PASSED_UNDER_PREVIOUS_CONFIGURATION",
+        "OrganizationBouin/test-application-2": "PASSED_UNDER_CURRENT_CONFIGURATION"
+      },
+      "unauthorized_workflow_same_repository": "NOT_TESTED_UNDER_CURRENT_CONFIGURATION",
       "unauthorized_repository": "NOT_TESTED",
-      "exact_rejection_reason_verified": false
+      "historical_verification": {
+        "individual_repository_restriction": "VERIFIED",
+        "test_application_2_before_scope_expansion": "REJECTED",
+        "test_application_2_rejection_reason": "match_claim_value_mismatch",
+        "unauthorized_workflow_same_repository": "REJECTED",
+        "unauthorized_workflow_exact_rejection_reason_verified": false
+      }
     }
   },
   "enforcement": {
+    "verified_repository": "OrganizationBouin/test-application",
     "ruleset_configured": true,
     "required_status_check_configured": true,
     "failed_check_blocks_merge_verified": true,
-    "bypass_protection_fully_verified": false
+    "bypass_protection_fully_verified": false,
+    "organization_wide_quality_gate_enforcement_verified": false,
+    "test_application_2_enforcement_verified": false
   },
   "logging": {
     "raw_model_response_logged": false,
@@ -107,6 +123,7 @@
     "Do not treat accepted PoC risks as production approvals.",
     "Distinguish configured controls, historical verification and current PR evidence.",
     "Do not infer complete security coverage, suppress findings, or assume bypass prevention from enabled controls.",
-    "Do not assume separate GitHub security controls run within the central reusable workflow."
+    "Do not assume separate GitHub security controls run within the central reusable workflow.",
+    "Do not equate organization-wide authentication eligibility with mandatory organization-wide quality gate enforcement."
   ]
 }
