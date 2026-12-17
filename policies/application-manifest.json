@@ -1,6 +1,6 @@
 {
   "schema_version": 3,
-  "policy_version": "invalid-test-version",
+  "policy_version": "1.6.1",
   "skills": [
     {
       "name": "security-review",
